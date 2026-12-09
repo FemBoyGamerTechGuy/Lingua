@@ -64,6 +64,26 @@ sent it (the client's own validation is never trusted). Unknown distros,
 impossible layouts, EFI-only bootloaders on BIOS firmware and
 NVIDIA-without-nonfree are all rejected before the first `sfdisk`.
 
+## Privilege escalation (phase 4)
+
+* The escalation tool (sudo / doas / none), admin group membership and the
+  passwordless option are ALWAYS the user's explicit choices. Defaults are:
+  no tool, unprivileged, password required.
+* Passwordless (NOPASSWD / `permit nopass`) fails validation unless the user
+  picked a tool AND marked the account privileged; the GUI shows a DANGEROUS
+  warning under the checkbox when enabled.
+* sudoers snippets are group-based (`%wheel`/`%sudo`), written to
+  **/etc/sudoers.d/lingua mode 0440** and validated with `visudo -c` (chroot
+  first, host fallback). A snippet that fails validation is DELETED and the
+  install fails — a broken sudoers is never left on disk.
+* /etc/doas.conf is written **mode 0400** and validated with `doas -C` in the
+  chroot; failure removes the file and fails the install.
+* NixOS renders `security.sudo.enable` / `security.doas.enable` +
+  `wheelNeedsPassword` into configuration.nix (declarative — no imperative
+  config writes).
+* Unit tests run the REAL `visudo -c` against generated snippets (valid ones
+  pass, garbage fails), proving the validation path is genuinely wired.
+
 ## Attack surface notes
 
 * The socket is 0666 on the live ISO: acceptable there (single operator, no

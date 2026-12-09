@@ -72,18 +72,21 @@ Checkbox legend (since phase 3):
 
 ## Phase 4 — privilege escalation and root access
 
-* [ ] User chooses the escalation tool: sudo, doas (opendoas) — or none.
-* [ ] User chooses whether the created user is privileged (wheel/sudo
+* [~] User chooses the escalation tool: sudo, doas (opendoas) — or none.
+* [~] User chooses whether the created user is privileged (wheel/sudo
       group) or a plain unprivileged account.
-* [ ] If privileged: with password or passwordless (passwordless must be
+* [~] If privileged: with password or passwordless (passwordless must be
       an explicit opt-in, never a default; the GUI shows a clear warning).
-* [ ] Distro-aware: install the right package (sudo / opendoas / doas per
+* [~] Distro-aware: install the right package (sudo / opendoas / doas per
       what the distro ships) and write the right config for each distro —
       /etc/sudoers.d/lingua (0440, validated with `visudo -c`) or
       /etc/doas.conf (validated with `doas -C`) — including NixOS
       (security.sudo.enable / security.doas.enable + users.extraGroups).
-* [ ] Surfaces in the GUI, the CLI wizard and the JSON profile spec
+* [~] Surfaces in the GUI, the CLI wizard and the JSON profile spec
       (schema stays "1": additive fields with safe defaults).
+      All five items implemented + unit-tested (incl. real visudo -c runs
+      on generated snippets) + GUI smoke-verified end to end (17 captures).
+      [~] not [x]: no VM install has booted the result yet (user runs VMs).
 
 ## Phase 5 — GUI rewrite
 
