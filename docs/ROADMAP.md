@@ -116,11 +116,15 @@ Later (unscheduled):
 ## Phase 6 — fixing and quality updates
 
 * [ ] Bug fixes, hardening and cleanup across backend/engines.
-* [ ] Known build-iso.sh problems: step 1 wipes the tree so the debootstrap
-      skip never works; mkinitramfs uses the host kernel instead of 7.3.8;
-      `touch run/lingua-live` runs before `mkdir run`; xbps/nix
-      "already bundled" checks inspect a freshly deleted tree and the nix
-      copy ignores errors; `|| true` swallows failures and prints DONE.
+* [~] Known build-iso.sh problems — ALL FIXED (cacd818): live-root kept
+      between runs (+ --clean for full rebuild), mkinitramfs pinned to
+      7.3.8 + our modules inside the live chroot, run/ created before the
+      marker, xbps/nix checks look at staged binaries + a persistent
+      build/cache (nix copy failure aborts), all `|| true` replaced with
+      per-step die(), preflight host-tool check, plus a 6th bug found
+      while testing (five undefined variables under set -u — the script
+      died at line 33 before doing anything). `[~]` because the full
+      root build + boot still needs a real host (the user runs it).
 * [ ] Docs pass (README rewrite, JSON-SPEC/PROTOCOL/ARCHITECTURE/SECURITY
       in sync with reality), test coverage for everything added in 3-5.
 
