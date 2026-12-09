@@ -26,6 +26,72 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "=== Lingua kernel build: linux-${VERSION} ==="
+
+# ---------------------------------------------------------------- preflight
+# Check every host tool + header the kernel build needs, BEFORE downloading
+# or building anything (a missing flex/bison/libelf only explodes 20 minutes
+# into `make`, with an error nobody can read). Header checks are a real
+# compile probe, not just file lookups.
+preflight() {
+    local missing=0
+    local tool
+    local -a tools=(curl xz tar flex bison bc gcc make perl python3 cpio kmod rsync)
+    for tool in "${tools[@]}"; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "PREFLIGHT: missing host tool: ${tool}" >&2
+            missing=1
+        fi
+    done
+
+    # header probes: the kernel needs libssl (MODULE_SIG / extract-cert)
+    # and libelf (CONFIG_STACK_VALIDATION / objtool). Compile, don't guess.
+    local CC
+    CC="$(command -v gcc || command -v cc || true)"
+    if [[ -n "$CC" ]]; then
+        if ! echo '#include <openssl/ssl.h>'  | "$CC" -fsyntax-only -x c - >/dev/null 2>&1; then
+            echo "PREFLIGHT: libssl headers not usable (need openssl development headers)" >&2
+            missing=1
+        fi
+        if ! echo '#include <libelf.h>'       | "$CC" -fsyntax-only -x c - >/dev/null 2>&1 \
+           && ! echo '#include <gelf.h>'      | "$CC" -fsyntax-only -x c - >/dev/null 2>&1; then
+            echo "PREFLIGHT: libelf headers not usable (need elfutils/libelf development headers)" >&2
+            missing=1
+        fi
+    fi
+
+    if [[ $missing -eq 1 ]]; then
+        echo "PREFLIGHT: install the missing tools/headers for your distro:" >&2
+        local os_family=""
+        if [[ -r /etc/os-release ]]; then
+            # shellcheck disable=SC1091
+            . /etc/os-release 2>/dev/null || true
+        fi
+        case "${ID:-} ${ID_LIKE:-}" in
+            *arch*)   os_family="arch" ;;
+            *fedora*|*rhel*|*centos*) os_family="fedora" ;;
+            *void*)   os_family="void" ;;
+            *debian*|*ubuntu*) os_family="debian" ;;
+        esac
+        case "$os_family" in
+            arch)    echo "  pacman -S flex bison bc gcc make perl python cpio kmod rsync libelf openssl xz curl" >&2 ;;
+            fedora)  echo "  dnf install flex bison bc gcc make perl python3 cpio kmod rsync openssl-devel elfutils-libelf-devel xz curl" >&2 ;;
+            void)    echo "  xbps-install flex bison bc gcc make perl python3 cpio kmod rsync libelf-devel openssl-devel xz curl" >&2 ;;
+            debian)  echo "  apt install flex bison bc gcc make perl python3 cpio kmod rsync libssl-dev libelf-dev xz-utils curl" >&2 ;;
+        esac
+        if [[ -z "$os_family" ]]; then
+            echo "  Debian/Ubuntu: apt install flex bison bc gcc make perl python3 cpio kmod rsync libssl-dev libelf-dev xz-utils curl" >&2
+        fi
+        echo "  Arch:    pacman -S flex bison bc gcc make perl python cpio kmod rsync libelf openssl xz curl" >&2
+        echo "  Fedora:  dnf install flex bison bc gcc make perl python3 cpio kmod rsync openssl-devel elfutils-libelf-devel xz curl" >&2
+        echo "  Void:    xbps-install flex bison bc gcc make perl python3 cpio kmod rsync libelf-devel openssl-devel xz curl" >&2
+        return 1
+    fi
+    echo "PREFLIGHT: host tools + libssl/libelf headers OK"
+    return 0
+}
+
+preflight || exit 1
+
 mkdir -p "${OUT_DIR}"
 cd "${OUT_DIR}"
 

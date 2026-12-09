@@ -29,7 +29,9 @@ sudo apt install build-essential libcrypt-dev bc bison flex libelf-dev \
 
 ```sh
 make            # bin/lingua, bin/linguad, bin/lingua-gui, bin/lingua-gui-demo
-make check      # 398 unit tests must pass
+make check      # 399 unit tests must pass (visudo/doas validation tests
+                # SKIP visibly with a reason + skip count in the summary
+                # when sudo/opendoas is not installed on the host)
 make gui-gtk    # optional: bin/lingua-gui-gtk (needs libgtk-4-dev;
                 # auto-skips with a note when gtk4 is absent)
 ```
@@ -38,6 +40,21 @@ make gui-gtk    # optional: bin/lingua-gui-gtk (needs libgtk-4-dev;
 
 ```sh
 ./scripts/build-kernel.sh
+```
+
+A **preflight** runs first and checks every host dependency BEFORE
+downloading or building anything: flex, bison, bc, gcc/make, perl,
+python3, cpio, kmod, rsync, xz/tar/curl, plus real compile probes for
+the libssl and libelf development headers (missing headers otherwise
+only explode deep inside `make`). If anything is missing it prints the
+exact install line for your distro (auto-detected from os-release) and
+for Debian, Arch, Fedora and Void:
+
+```
+apt install flex bison bc gcc make perl python3 cpio kmod rsync libssl-dev libelf-dev xz-utils curl
+pacman -S flex bison bc gcc make perl python cpio kmod rsync libelf openssl xz curl
+dnf install flex bison bc gcc make perl python3 cpio kmod rsync openssl-devel elfutils-libelf-devel xz curl
+xbps-install flex bison bc gcc make perl python3 cpio kmod rsync libelf-devel openssl-devel xz curl
 ```
 
 Downloads `linux-7.3.8.tar.xz` from cdn.kernel.org and builds a live-ISO

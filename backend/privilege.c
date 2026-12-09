@@ -29,7 +29,7 @@ const char *privilege_package(const char *distro, EscTool tool)
     if (str_ieq(distro, "void"))   return "opendoas";
     if (str_ieq(distro, "fedora")) return "opendoas";
     if (str_ieq(distro, "debian") || str_ieq(distro, "ubuntu"))
-        return "doas";                                /* 'doas' package (opendoas) */
+        return "opendoas";    /* real binary pkg; 'doas' is only transitional */
     if (str_ieq(distro, "nixos"))  return NULL;        /* declarative */
     return "opendoas";
 }

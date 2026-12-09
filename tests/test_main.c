@@ -29,7 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int tests_run = 0, tests_failed = 0;
+static int tests_run = 0, tests_failed = 0, tests_skipped = 0;
 
 #define CHECK(cond, ...) do { \
     tests_run++; \
@@ -44,6 +44,33 @@ static int tests_run = 0, tests_failed = 0;
         printf("\n"); \
     } \
 } while (0)
+
+/* SKIP — a test that needs a host tool (visudo, doas, ...) that is not
+ * installed. Visible in the output AND counted, so a skip can never be
+ * confused with a pass. */
+#define SKIP(...) do { \
+    tests_skipped++; \
+    printf("skip %d - ", tests_skipped); \
+    printf(__VA_ARGS__); \
+    printf("\n"); \
+} while (0)
+
+/* find_tool — locate a binary like visudo/doas that distros park in
+ * /usr/sbin or /sbin (NOT in a normal user's PATH). Returns a malloc'd
+ * absolute path, or NULL when the tool is not installed anywhere. */
+static char *find_tool(const char *name)
+{
+    static const char *dirs[] = {
+        "/usr/sbin", "/sbin", "/usr/bin", "/bin", "/usr/local/sbin",
+        "/usr/local/bin", NULL,
+    };
+    for (size_t i = 0; dirs[i]; i++) {
+        char *p = xasprintf("%s/%s", dirs[i], name);
+        if (access(p, X_OK) == 0) return p;
+        free(p);
+    }
+    return NULL;
+}
 
 /* externs for testing (defined in backend sources) */
 char *nix_render_config(const LinguaProfile *p);
@@ -797,7 +824,7 @@ static void test_privilege(void)
     /* 5. per-distro packages + groups */
     CHECK(str_ieq(privilege_package("arch", ESC_SUDO), "sudo"), "arch sudo pkg");
     CHECK(str_ieq(privilege_package("arch", ESC_DOAS), "opendoas"), "arch doas pkg");
-    CHECK(str_ieq(privilege_package("debian", ESC_DOAS), "doas"), "debian doas pkg");
+    CHECK(str_ieq(privilege_package("debian", ESC_DOAS), "opendoas"), "debian doas pkg");
     CHECK(str_ieq(privilege_group("arch"), "wheel"), "arch group = wheel");
     CHECK(str_ieq(privilege_group("debian"), "sudo"), "debian group = sudo");
     CHECK(privilege_package("nixos", ESC_SUDO) == NULL, "nixos has no pkg (declarative)");
@@ -826,15 +853,22 @@ static void test_privilege(void)
     CHECK(dt && strstr(dt, "permit nopass :wheel"), "doas nopass when chosen");
     free(dt);
 
-    /* 8. REAL visudo -c validation of both generated snippets (host has visudo) */
+    /* 8. REAL visudo -c validation of both generated snippets.
+     * visudo lives in /usr/sbin (outside a normal PATH) — find it, and
+     * SKIP VISIBLY when the host has no visudo: a missing validator must
+     * never be mistaken for a passing one. */
+    char *visudo = find_tool("visudo");
+    if (!visudo) {
+        SKIP("skipped: visudo not installed (sudo package needed for tests 8-10)");
+    }
     p.esc_tool = ESC_SUDO; p.esc_passwordless = false;
     sud = privilege_sudoers_text(&p);
     char *tmp = xasprintf("/tmp/lingua-sudoers-test-%d", (int)getpid());
     CHECK(write_file_atomic(tmp, sud, strlen(sud)) == 0, "test sudoers written");
-    {
+    if (visudo) {
         char *out = NULL;
         Argv a;
-        argv_init(&a, "visudo", "-c", "-f", tmp, NULL);
+        argv_init(&a, visudo, "-c", "-f", tmp, NULL);
         int rc = run_argv(a.v, &out);
         argv_free(&a);
         CHECK(rc == 0, "generated sudoers PASSES real visudo -c (%s)",
@@ -845,10 +879,10 @@ static void test_privilege(void)
     free(sud);
     sud = privilege_sudoers_text(&p);
     write_file_atomic(tmp, sud, strlen(sud));
-    {
+    if (visudo) {
         char *out = NULL;
         Argv a;
-        argv_init(&a, "visudo", "-c", "-f", tmp, NULL);
+        argv_init(&a, visudo, "-c", "-f", tmp, NULL);
         int rc = run_argv(a.v, &out);
         argv_free(&a);
         CHECK(rc == 0, "passwordless sudoers PASSES real visudo -c (%s)",
@@ -859,17 +893,62 @@ static void test_privilege(void)
     free(tmp);
     free(sud);
 
-    /* 9. a BROKEN snippet must fail visudo (guards the validation path) */
+    /* 9. a BROKEN snippet must fail visudo (guards the validation path).
+     * rc==127 means "visudo could not be executed at all" — that is NOT
+     * a pass: the test only counts when visudo actually RAN and REJECTED
+     * the file (nonzero exit + a real parse error in the output). */
     {
         char *tmp2 = xasprintf("/tmp/lingua-sudoers-bad-%d", (int)getpid());
         write_file_atomic(tmp2, "this is not sudoers\n", 18);
-        Argv a;
-        argv_init(&a, "visudo", "-c", "-f", tmp2, NULL);
-        int rc = run_argv(a.v, NULL);
-        argv_free(&a);
-        CHECK(rc != 0, "garbage sudoers FAILS visudo (validator is real)");
+        if (!visudo) {
+            SKIP("skipped: visudo not installed (garbage-rejection test needs a real visudo)");
+        } else {
+            char *out = NULL;
+            Argv a;
+            argv_init(&a, visudo, "-c", "-f", tmp2, NULL);
+            int rc = run_argv(a.v, &out);
+            argv_free(&a);
+            CHECK(rc > 0 && rc != 127, "garbage sudoers FAILS visudo (validator is real, rc=%d)", rc);
+            CHECK(out && strstr(out, "sudoers") != NULL,
+                  "visudo reports a parse error for garbage (%s)", out ? out : "");
+            free(out);
+        }
         unlink(tmp2);
         free(tmp2);
+    }
+
+    /* 9b. REAL doas -C validation of the generated doas.conf (same
+     * semantics as visudo above: visible skip when opendoas is absent,
+     * and rc==127 must never read as "validated"). */
+    {
+        char *doas = find_tool("doas");
+        if (!doas) {
+            SKIP("skipped: doas not installed (opendoas package needed for doas.conf validation test)");
+        } else {
+            p.esc_tool = ESC_DOAS; p.esc_passwordless = false;
+            char *dt2 = privilege_doas_text(&p);
+            char *conf = xasprintf("/tmp/lingua-doas-conf-%d", (int)getpid());
+            CHECK(dt2 && write_file_atomic(conf, dt2, strlen(dt2)) == 0,
+                  "test doas.conf written");
+            char *out = NULL;
+            Argv a;
+            argv_init(&a, doas, "-C", conf, NULL);
+            int rc = run_argv(a.v, &out);
+            argv_free(&a);
+            CHECK(rc == 0, "generated doas.conf PASSES real doas -C (%s)",
+                  out ? out : "");
+            /* garbage must be REJECTED by a doas that actually ran */
+            write_file_atomic(conf, "permit nopass this is garbage\n", 30);
+            char *out2 = NULL;
+            argv_init(&a, doas, "-C", conf, NULL);
+            rc = run_argv(a.v, &out2);
+            argv_free(&a);
+            CHECK(rc > 0 && rc != 127, "garbage doas.conf FAILS doas -C (validator is real, rc=%d)", rc);
+            free(out); free(out2);
+            unlink(conf);
+            free(conf);
+            free(dt2);
+        }
     }
 
     /* 10. NixOS render */
@@ -1040,6 +1119,6 @@ int main(void)
     test_wizard_core();
     test_worldmap();
 
-    printf("\n%d tests, %d failures\n", tests_run, tests_failed);
+    printf("\n%d tests, %d failures, %d skipped\n", tests_run, tests_failed, tests_skipped);
     return tests_failed == 0 ? 0 : 1;
 }

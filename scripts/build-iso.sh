@@ -215,7 +215,7 @@ if [[ ! -d "${WORK}/etc" ]]; then
         --include=util-linux,mount,blkid,kmod,nano,less,procps,iputils-ping \
         --include=debootstrap,arch-install-scripts,xorriso,squashfs-tools \
         --include=xserver-xorg,xinit,x11-xserver-utils,libxft2,fontconfig \
-        --include=fonts-dejavu,sudo,passwd,initramfs-tools \
+        --include=fonts-dejavu,sudo,opendoas,passwd,initramfs-tools \
         --arch="$DEB_ARCH" \
         trixie "$WORK" http://deb.debian.org/debian \
         || die "debootstrap of the live userspace failed (network? mirror?)"
