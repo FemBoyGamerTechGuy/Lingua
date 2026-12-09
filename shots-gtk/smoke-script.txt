@@ -1,0 +1,24 @@
+shot shots-gtk/page-01-welcome.png
+next
+shot shots-gtk/page-02-network.png
+next
+shot shots-gtk/page-03-map.png
+next
+shot shots-gtk/page-04-distro.png
+next
+shot shots-gtk/page-05-desktop.png
+next
+shot shots-gtk/page-06-nvidia.png
+next
+shot shots-gtk/page-07-repos.png
+next
+shot shots-gtk/page-08-account.png
+next
+shot shots-gtk/page-09-storage.png
+next
+shot shots-gtk/page-10-boot.png
+next
+shot shots-gtk/page-11-summary.png
+next
+shot shots-gtk/page-12-progress.png
+quit

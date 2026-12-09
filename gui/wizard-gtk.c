@@ -769,10 +769,14 @@ static void smoke_run(void)
         else if (str_ieq(line, "back")) on_back(NULL, NULL);
         else if (str_starts_with(line, "goto ")) wizcore_goto(atoi(line + 5));
         else if (str_starts_with(line, "shot ")) {
-            /* flush GTK's frame to the X server BEFORE the external grab */
-            for (int i = 0; i < 60; i++) g_main_context_iteration(NULL, FALSE);
-            if (gdk_display_get_default())
+            /* flush + settle: let the cairo frame actually reach the X
+             * server before ffmpeg grabs it (Xvfb has no compositor) */
+            for (int i = 0; i < 100; i++) g_main_context_iteration(NULL, FALSE);
+            if (gdk_display_get_default()) {
                 gdk_display_flush(gdk_display_get_default());
+                g_usleep(120000);   /* 120ms settle */
+                gdk_display_flush(gdk_display_get_default());
+            }
             char cmd[512];
             snprintf(cmd, sizeof cmd,
                      "ffmpeg -y -loglevel error -f x11grab -video_size 1024x768 "
