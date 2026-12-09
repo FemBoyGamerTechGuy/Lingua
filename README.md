@@ -18,10 +18,16 @@ major distributions from the network:
 Everything installs **from the network — never from local packages** — so you
 always get the latest stable system from your distro's mirrors.
 
-> **PHASE 1 — VM ONLY.** Lingua is under active development. The installer
+> **PHASES 1-5 — VM ONLY.** Lingua is under active development. The installer
 > **refuses to touch disks on bare metal** until it is stable. Run it in
 > QEMU/KVM (scripts provided). Developers can override with
 > `LINGUA_UNSAFE=1` (see [docs/SECURITY.md](docs/SECURITY.md)).
+>
+> Honest status markers (see [docs/ROADMAP.md](docs/ROADMAP.md) legend):
+> `[x]` = verified end to end (built + booted + tested in a VM),
+> `[~]` = implemented and unit/dry-run tested only — VM verification
+> pending. LUKS, LVM/btrfs, firstboot, aarch64 ISOs and the phase-4/5
+> surfaces are `[~]` until the real VM installs land.
 
 ## What it does (phase 1 backend)
 
@@ -52,6 +58,25 @@ always get the latest stable system from your distro's mirrors.
 * **`.json` install profiles.** Save your whole install as JSON, share it,
   edit it, replay it: `lingua apply profile.json`. Same file drives the GUI
   and unattended installs. See [docs/JSON-SPEC.md](docs/JSON-SPEC.md).
+* **Storage stack (phase 3).** LUKS2 full-disk encryption, LVM
+  (root/home/swap volumes), btrfs subvolumes (@ @home @log @snapshots) and
+  separate /home — with mutual-exclusion validation and per-engine
+  packages/hooks. `[~]` — VM boot verification pending.
+* **Device presets (phase 3).** Steam Deck and generic handheld presets:
+  Plasma + SDDM + gamescope-session, 150% scaling, NVIDIA off for the AMD
+  APU — one pick in the GUI/CLI re-configures the whole profile.
+* **Privilege escalation (phase 4).** sudo / doas (opendoas) / none, admin
+  group per distro (wheel or sudo), passwordless only as an explicit opt-in
+  with a loud warning. sudoers snippets are written 0440 and validated with
+  `visudo -c` — a snippet that fails validation is deleted and the install
+  fails. doas.conf is validated with `doas -C`. NixOS gets the declarative
+  `security.sudo/doas` options instead. `[~]` — VM verification pending.
+* **GTK4 wizard (phase 5).** `make gui-gtk` → `bin/lingua-gui-gtk`: the same
+  12 pages as the X11 wizard, driven by the shared toolkit-free
+  `gui/wizard-core.c`. Opt-in on the ISO (`build-iso.sh --gtk`), measured
+  cost **+14.2 MiB** gzip / **+9.9 MiB** xz on the image. The X11 GUI stays
+  the default until parity is proven on a real ISO. See
+  [docs/PHASE5-GTK.md](docs/PHASE5-GTK.md).
 * **The GUI is here (phase 2).** `bin/lingua-gui`: an unprivileged X11/Xft
   wizard with the Calamares-style country map (click your country →
   timezone), distro-aware pages, NVIDIA info, live validation and a
@@ -66,8 +91,9 @@ always get the latest stable system from your distro's mirrors.
 ## Build
 
 ```sh
-make            # bin/lingua, bin/linguad, bin/lingua-gui-demo, bin/lingua-gui
-make check      # unit tests (286 tests)
+make            # bin/lingua, bin/linguad, bin/lingua-gui, bin/lingua-gui-demo
+make check      # unit tests (398 tests)
+make gui-gtk    # optional GTK4 wizard (needs libgtk-4-dev; skips cleanly)
 ```
 
 Requirements: gcc or clang, make, libc with `crypt(3)` (`libcrypt-dev`).
@@ -75,19 +101,22 @@ The GUI additionally needs libX11 + libXft + fontconfig headers
 (`libx11-dev libxft-dev libfontconfig-dev`) at build time only — the
 resulting binary runs anywhere X runs.
 
-GUI smoke test (headless, no root):
+GUI smoke tests (headless, no root):
 
 ```sh
 Xvfb :99 -screen 0 1024x768x24 &
 ./bin/linguad --test &
-DISPLAY=:99 python3 scripts/gui-smoke.py
+DISPLAY=:99 python3 scripts/gui-smoke.py      # X11 wizard: 18 page captures
+DISPLAY=:99 SHOTS=shots-gtk scripts/gtk-smoke.sh   # GTK4 wizard: 12 pages
 ```
 
 ## Build the ISO
 
 ```sh
-./scripts/build-kernel.sh                 # downloads + builds linux 7.3.8
-sudo ./scripts/build-iso.sh               # hybrid BIOS+UEFI ISO (Limine boot)
+./scripts/build-kernel.sh                  # downloads + builds linux 7.3.8
+sudo ./scripts/build-iso.sh                # hybrid BIOS+UEFI ISO (Limine)
+sudo ./scripts/build-iso.sh --gtk          # + GTK4 wizard on the image
+sudo ./scripts/build-iso.sh --clean        # full rebuild (wipes live-root)
 ```
 
 Full walkthrough: [docs/BUILD-ISO.md](docs/BUILD-ISO.md).
@@ -96,8 +125,8 @@ Full walkthrough: [docs/BUILD-ISO.md](docs/BUILD-ISO.md).
 
 ```sh
 ./scripts/make-vdisk.sh --name testdisk --size 40G
-./scripts/run-qemu.sh --iso lingua-7.3.8.iso --disk testdisk.qcow2          # BIOS
-./scripts/run-qemu.sh --iso lingua-7.3.8.iso --disk testdisk.qcow2 --uefi   # UEFI
+./scripts/run-qemu.sh --iso lingua-7.3.8-x86_64.iso --disk testdisk.qcow2          # BIOS
+./scripts/run-qemu.sh --iso lingua-7.3.8-x86_64.iso --disk testdisk.qcow2 --uefi   # UEFI
 ```
 
 Inside the live environment the GUI installer starts automatically
@@ -113,7 +142,8 @@ common/     JSON parser/writer, profile model, utils, logging, IPC
 backend/    linguad (root daemon), engines/ (one per distro family),
             disks, net, locale, bootloader, install orchestrator
 cli/        lingua — interactive wizard + apply/export/dryrun
-gui/        lingua-gui (X11 wizard), xui toolkit, world map, demo client
+gui/        wizard-core (toolkit-free logic), lingua-gui (X11 wizard),
+            lingua-gui-gtk (GTK4 wizard), xui toolkit, world map, demo client
 scripts/iso/ live session startup (root linguad + unprivileged GUI)
 scripts/    build-kernel.sh, build-iso.sh, make-vdisk.sh, run-qemu.sh
 profiles/   ready-to-edit .json install profiles
@@ -130,8 +160,10 @@ tests/      unit tests (make check)
 * [docs/TESTING.md](docs/TESTING.md) — QEMU test plan
 * [docs/PROTOCOL.md](docs/PROTOCOL.md) — linguad IPC reference
 * [docs/SECURITY.md](docs/SECURITY.md) — VM guard, privilege split, hashing
-* [docs/PHASE2-GUI.md](docs/PHASE2-GUI.md) — what the GTK GUI will look like
-* [docs/ROADMAP.md](docs/ROADMAP.md) — where this is going
+* [docs/PHASE2-GUI.md](docs/PHASE2-GUI.md) — the X11 wizard
+* [docs/PHASE5-GTK.md](docs/PHASE5-GTK.md) — the GTK4 wizard, size impact, parity
+* [docs/ROADMAP.md](docs/ROADMAP.md) — where this is going (with the
+  verified `[x]` / pending-VM `[~]` legend)
 
 ## License
 
