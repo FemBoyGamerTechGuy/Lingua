@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # run-qemu.sh — boot the Lingua ISO in QEMU, BIOS or UEFI, with a test disk.
+# --arch aarch64 boots the arm64 ISO under qemu-system-aarch64 (virt
+# machine, AAVMF firmware, UEFI-only).
 #
 # SAFE BY DEFAULT:
 #   - runs the ISO + virtual disks only (Lingua phase 1 is VM-only)
@@ -17,6 +19,7 @@ set -euo pipefail
 ISO=""
 DISK=""
 UEFI=""
+ARCH="x86_64"
 MEM="4096"
 CORES="4"
 SNAPSHOT=""
@@ -29,6 +32,7 @@ while [[ $# -gt 0 ]]; do
         --iso)     ISO="$2"; shift 2 ;;
         --disk)    DISK="$2"; shift 2 ;;
         --uefi)    UEFI="1"; shift ;;
+        --arch)    ARCH="$2"; shift 2 ;;
         --mem)     MEM="$2"; shift 2 ;;
         --cores)   CORES="$2"; shift 2 ;;
         --snapshot) SNAPSHOT="-snapshot"; shift ;;
@@ -55,7 +59,19 @@ if [[ -n "$DISK" ]]; then
     DISK_ARGS=(-drive file="$DISK",format=qcow2,if=virtio)
 fi
 
-if [[ -n "$UEFI" ]]; then
+QEMU="qemu-system-x86_64"
+EXTRA=""
+if [[ "$ARCH" == "aarch64" ]]; then
+    QEMU="qemu-system-aarch64"
+    MACHINE="-machine virt -cpu cortex-a72"
+    # aarch64 is UEFI-only: need AAVMF/arm UEFI firmware
+    FWS=(/usr/share/AAVMF/AAVMF_CODE.fd /usr/share/qemu-efi-aarch64/QEMU_EFI.fd          /usr/share/ovmf/AABASE_4M.fd /usr/share/OVMF/QEMU_EFI.fd)
+    FW=""
+    for f in "${FWS[@]}"; do [[ -f "$f" ]] && FW="$f" && break; done
+    [[ -n "$FW" ]] || { echo "aarch64 UEFI firmware not found; install aaovmf/AAVMF (apt install ovmf provides QEMU_EFI)" >&2; exit 1; }
+    BIOS_ARGS=(-drive if=pflash,format=raw,readonly=on,file="$FW" -machine virt -cpu cortex-a72)
+    echo "boot: aarch64 UEFI ($FW)"
+elif [[ -n "$UEFI" ]]; then
     # OVMF firmware: /usr/share/OVMF or /usr/share/ovmf depending on distro
     FWS=(/usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/ovmf/OVMF.fd /usr/share/ovmf/OVMF_CODE_4M.fd)
     FW=""
@@ -71,8 +87,8 @@ fi
 
 NET=(-netdev user,id=n0,hostfwd=tcp::60022-:22 -device virtio-net-pci,netdev=n0)
 
-echo "starting QEMU: iso=$ISO disk=${DISK:-none} mem=${MEM}M cores=$CORES"
-exec qemu-system-x86_64 \
+echo "starting QEMU (${ARCH}): iso=$ISO disk=${DISK:-none} mem=${MEM}M cores=$CORES"
+exec "$QEMU" \
     $ACCEL \
     -m "$MEM" -smp "$CORES" \
     -cdrom "$ISO" \
@@ -81,4 +97,5 @@ exec qemu-system-x86_64 \
     "${NET[@]}" \
     $SNAPSHOT \
     $DISPLAY \
-    -serial mon:stdio
+    -serial mon:stdio \
+    $EXTRA

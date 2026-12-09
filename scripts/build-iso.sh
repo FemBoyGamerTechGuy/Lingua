@@ -34,8 +34,7 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-BZ="${KERNEL_DIR}/arch/x86/boot/bzImage"
-[[ -f "$BZ" ]] || { echo "kernel not built at ${BZ}; run scripts/build-kernel.sh first" >&2; exit 1; }
+[[ -f "$KERNEL_IMG" ]] || { echo "kernel not built at ${KERNEL_IMG}; run scripts/build-kernel.sh first" >&2; exit 1; }
 [[ -f "bin/lingua" && -f "bin/linguad" ]] || { echo "installer binaries missing; run make first" >&2; exit 1; }
 
 STAGE="$(pwd)/iso-root"
@@ -59,6 +58,7 @@ if [[ ! -d "${WORK}/etc" ]]; then
         --include=debootstrap,arch-install-scripts,xorriso,squashfs-tools \
         --include=xserver-xorg,xinit,x11-xserver-utils,libxft2,fontconfig \
         --include=fonts-dejavu,sudo,passwd \
+        --arch="$DEB_ARCH" \
         trixie "$WORK" http://deb.debian.org/debian
 fi
 echo "(live userspace present: ${WORK}/etc)"
@@ -66,8 +66,7 @@ echo "(live userspace present: ${WORK}/etc)"
 echo "=== 3/7 bundling install engines ==="
 # xbps-static (Void)
 if [[ ! -x "${STAGE}/usr/local/bin/xbps-install.static" ]]; then
-    XURL="https://repo-default.voidlinux.org/static/xbps-static-latest.x86_64-musl.tar.xz"
-    curl -fL -o /tmp/xbps.tar.xz "$XURL"
+    curl -fL -o /tmp/xbps.tar.xz "$XBPS_URL"
     rm -rf /tmp/xbps && mkdir -p /tmp/xbps
     tar -xf /tmp/xbps.tar.xz -C /tmp/xbps
     find /tmp/xbps -name 'xbps-*static' -type f -exec install -m755 {} "${STAGE}/usr/local/bin/" \; || true
@@ -76,7 +75,7 @@ fi
 # nix static (NixOS installer)
 if [[ ! -x "${STAGE}/usr/local/bin/nix" ]]; then
     NIX_VER="2.36.0"
-    NURL="https://releases.nixos.org/nix/nix-${NIX_VER}/nix-${NIX_VER}-x86_64-linux.tar.xz"
+    NURL=$(printf "$NIX_URL_TPL" "$NIX_VER" "$NIX_VER")
     curl -fL -o /tmp/nix.tar.xz "$NURL"
     tar -xf /tmp/nix.tar.xz -C /tmp
     mkdir -p "${STAGE}/usr/local/nix"
@@ -106,7 +105,7 @@ touch "${STAGE}/run/lingua-live" 2>/dev/null || true
 mkdir -p "${STAGE}/run"
 
 echo "=== 5/7 kernel + Limine ==="
-install -m644 "$BZ" "${STAGE}/boot/vmlinuz-${VERSION}"
+install -m644 "$KERNEL_IMG" "${STAGE}/boot/vmlinuz-${VERSION}"
 # initramfs: keep it minimal — the kernel config builds almost everything in.
 if command -v mkinitramfs >/dev/null; then
     mkinitramfs -o "${STAGE}/boot/initramfs-${VERSION}.img" 2>/dev/null || true
@@ -123,7 +122,8 @@ if [[ ! -f "${STAGE}/usr/share/limine/limine-bios.sys" ]]; then
           /tmp/limine-${LIMINE_VER}/limine-bios-cd.bin \
           /tmp/limine-${LIMINE_VER}/limine-uefi-cd.bin \
           "${STAGE}/usr/share/limine/"
-    cp -v /tmp/limine-${LIMINE_VER}/BOOTX64.EFI "${STAGE}/EFI/BOOT/"
+    cp -v /tmp/limine-${LIMINE_VER}/BOOTX64.EFI "${STAGE}/EFI/BOOT/" 2>/dev/null || true
+    cp -v /tmp/limine-${LIMINE_VER}/BOOTAA64.EFI "${STAGE}/EFI/BOOT/" 2>/dev/null || true
     cp -v /tmp/limine-${LIMINE_VER}/BOOTIA32.EFI "${STAGE}/EFI/BOOT/" 2>/dev/null || true
 fi
 # Limine must find limine-bios.sys + limine.conf at the ISO root or /boot
@@ -168,27 +168,36 @@ fi
 echo "=== 7/7 xorriso (hybrid BIOS+UEFI ISO with Limine) ==="
 # From Limine USAGE.md (v12): xorriso -as mkisofs with both cd binaries,
 # then limine bios-install on the final image.
-xorriso -as mkisofs -R -r -J \
-    -b usr/share/limine/limine-bios-cd.bin \
-    -no-emul-boot -boot-load-size 4 -boot-info-table \
-    -hfsplus -apm-block-size 2048 \
-    --efi-boot usr/share/limine/limine-uefi-cd.bin \
-    -efi-boot-part --efi-boot-image --protective-msdos-label \
-    -volid "LINGUA" \
-    "$STAGE" -o "$OUT_ISO"
-
-# BIOS stage 1/2 embedding
-if [[ -f "/tmp/limine-${LIMINE_VER}/limine-host-x86_64" ]]; then
-    /tmp/limine-${LIMINE_VER}/limine-host-x86_64 bios-install "$OUT_ISO"
-elif command -v limine >/dev/null 2>&1; then
-    limine bios-install "$OUT_ISO"
+if [[ "$ARCH" == "aarch64" ]]; then
+    # aarch64: UEFI-only ISO (no BIOS world on arm); EFI boot via limine-uefi-cd
+    xorriso -as mkisofs -R -r -J \
+        --efi-boot usr/share/limine/limine-uefi-cd.bin \
+        -efi-boot-part --efi-boot-image --protective-msdos-label \
+        -volid "LINGUA" \
+        "$STAGE" -o "$OUT_ISO"
 else
-    echo "NOTE: run 'limine bios-install ${OUT_ISO}' manually (limine-host tool)" >&2
+    xorriso -as mkisofs -R -r -J \
+        -b usr/share/limine/limine-bios-cd.bin \
+        -no-emul-boot -boot-load-size 4 -boot-info-table \
+        -hfsplus -apm-block-size 2048 \
+        --efi-boot usr/share/limine/limine-uefi-cd.bin \
+        -efi-boot-part --efi-boot-image --protective-msdos-label \
+        -volid "LINGUA" \
+        "$STAGE" -o "$OUT_ISO"
+
+    # BIOS stage 1/2 embedding
+    if [[ -f "/tmp/limine-${LIMINE_VER}/limine-host-x86_64" ]]; then
+        /tmp/limine-${LIMINE_VER}/limine-host-x86_64 bios-install "$OUT_ISO"
+    elif command -v limine >/dev/null 2>&1; then
+        limine bios-install "$OUT_ISO"
+    else
+        echo "NOTE: run 'limine bios-install ${OUT_ISO}' manually (limine-host tool)" >&2
+    fi
 fi
 
 echo
 echo "=== DONE ==="
 ls -la "$OUT_ISO"
 echo
-echo "Boot it:    ./scripts/run-qemu.sh --iso ${OUT_ISO}"
+echo "Boot it:    ./scripts/run-qemu.sh --iso ${OUT_ISO}$([[ "$ARCH" == aarch64 ]] && echo ' --arch aarch64 --uefi')"
 echo "USB write:  dd if=${OUT_ISO} of=/dev/sdX bs=4M conv=fsync"

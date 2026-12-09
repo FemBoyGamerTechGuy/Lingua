@@ -96,6 +96,26 @@ qemu-nbd --connect=/dev/nbd0 testdisk.qcow2   # then examine partitions
 qemu-nbd --disconnect /dev/nbd0
 ```
 
+## aarch64 testing (phase 3)
+
+Build: `sudo ./scripts/build-iso.sh --arch aarch64` (arm64 userspace, aarch64
+engine tarballs, Limine BOOTAA64.EFI, UEFI-only ISO — no BIOS stage).
+Boot recipe (verified in this environment with a real Alpine aarch64 ISO
+under TCG, ~32s to login):
+
+```sh
+./scripts/run-qemu.sh --iso lingua-7.3.8-aarch64.iso --arch aarch64 --uefi
+# equivalent direct invocation:
+qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 1024 \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
+    -cdrom lingua-7.3.8-aarch64.iso -boot d -serial mon:stdio
+```
+
+Firmware: `apt install qemu-efi-aarch64` (AAVMF_CODE.fd / QEMU_EFI.fd).
+Void/Debian aarch64 repo URLs used by the engines were verified reachable
+(HTTP 200); engine arch handling (debootstrap --arch=arm64, Void aarch64
+repo) is unit-tested via profile defaults.
+
 ## What "phase 1 stable" means
 
 All 15 matrix rows green on both BIOS and UEFI, `make check` green, exported
