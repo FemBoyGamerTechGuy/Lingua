@@ -474,6 +474,26 @@ static int cmd_wizard(void)
 
     p.ssh_enabled = ask_yesno("Enable SSH server? (y/N)", false);
 
+    /* privilege escalation (phase 4) */
+    printf("\n  Privilege escalation:\n");
+    const char *tools[] = { "none  — unprivileged user, no sudo/doas",
+                          "sudo  — the classic, available everywhere",
+                          "doas  — small sudo replacement (opendoas)" };
+    int t = ask_index("Escalation tool:", tools, 3, 1);
+    p.esc_tool = (t == 2) ? ESC_SUDO : (t == 3) ? ESC_DOAS : ESC_NONE;
+    if (p.esc_tool != ESC_NONE) {
+        p.user_privileged = ask_yesno(
+            "Make this user an administrator (wheel/sudo group)? (Y/n)", true);
+        if (p.user_privileged) {
+            p.esc_passwordless = ask_yesno(
+                "Passwordless root for this user? (y/N)  "
+                "[DANGEROUS: anyone with this account gets root, no password]", false);
+            if (p.esc_passwordless)
+                printf("  !! passwordless escalation chosen — this is your "
+                       "explicit decision, not a default\n");
+        }
+    }
+
     /* validate + summary */
     char *verr = profile_validate(&p, sys_is_uefi());
     if (verr) {

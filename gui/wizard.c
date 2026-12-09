@@ -28,6 +28,12 @@ WizardState W;
 /* LUKS passphrase entries, owned by the storage page (see page_storage) */
 static XuiWidget *g_luks_pw, *g_luks_pw2;
 
+/* privilege escalation handlers (phase 4; defined with the account page) */
+static void esc_tool_pick(XuiWidget *l, void *user);
+static void esc_priv_toggle(XuiWidget *w, void *user);
+static void esc_pwless_toggle(XuiWidget *w, void *user);
+static XuiWidget *g_esc_pwless_warn;
+
 /* ------------------------------------------------------------- helpers */
 
 static void header(const char *title, const char *subtitle)
@@ -906,6 +912,36 @@ static void page_account(void)
                                acct_ssh_toggle, NULL);
     xui_set_pos(ssh, 60, 430);
 
+    /* privilege escalation (phase 4) */
+    XuiWidget *et = xui_label("Privilege escalation tool");
+    xui_set_pos(et, 400, 395);
+    XuiWidget *el = xui_list();
+    xui_set_pos(el, 400, 415);
+    xui_set_size(el, 300, 80);
+    xui_list_add(el, "none — no sudo/doas (unprivileged user)");
+    xui_list_add(el, "sudo — the classic, available everywhere");
+    xui_list_add(el, "doas — small sudo replacement (opendoas)");
+    el->selected = (int)W.profile.esc_tool;
+    el->on_change = esc_tool_pick;
+
+    int py = 505;
+    if (W.profile.esc_tool != ESC_NONE) {
+        XuiWidget *pr = xui_check("Make this user an administrator (wheel/sudo group)",
+                                  W.profile.user_privileged, esc_priv_toggle, NULL);
+        xui_set_pos(pr, 400, py); py += 28;
+    }
+    if (W.profile.esc_tool != ESC_NONE && W.profile.user_privileged) {
+        XuiWidget *np = xui_check("Passwordless root for this user (DANGEROUS)",
+                                  W.profile.esc_passwordless, esc_pwless_toggle, NULL);
+        xui_set_pos(np, 400, py); py += 40;
+        if (W.profile.esc_passwordless) {
+            /* clear red warning right under the checkbox */
+            XuiWidget *warn = xui_label("!! anyone with this account gets root with NO password — "
+                                        "only do this on single-user systems");
+            xui_set_pos(warn, 420, py - 6);
+        }
+    }
+
     nav_row("Next", wiz_next_cb);
 }
 
@@ -969,6 +1005,39 @@ static void home_toggle(XuiWidget *w, void *user)
 {
     (void)user;
     W.profile.separate_home = w->on;
+}
+
+/* ---- privilege escalation (phase 4) ---- */
+static void esc_tool_pick(XuiWidget *l, void *user)
+{
+    (void)user;
+    if (l->selected < 0) return;
+    /* rows: "none — ...", "sudo — ...", "doas — ..." */
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s", l->rows[l->selected]);
+    char *dash = strchr(buf, ' ');
+    if (dash) *dash = '\0';
+    if (str_ieq(buf, "sudo"))      W.profile.esc_tool = ESC_SUDO;
+    else if (str_ieq(buf, "doas")) W.profile.esc_tool = ESC_DOAS;
+    else                           W.profile.esc_tool = ESC_NONE;
+    if (W.profile.esc_tool == ESC_NONE)
+        W.profile.user_privileged = W.profile.esc_passwordless = false;
+    wiz_refresh();
+}
+
+static void esc_priv_toggle(XuiWidget *w, void *user)
+{
+    (void)user;
+    W.profile.user_privileged = w->on;
+    if (!w->on) W.profile.esc_passwordless = false;
+    wiz_refresh();
+}
+
+static void esc_pwless_toggle(XuiWidget *w, void *user)
+{
+    (void)user;
+    W.profile.esc_passwordless = w->on;
+    wiz_refresh();
 }
 
 /* LUKS passphrase: validated when leaving the page; the PLAINTEXT is kept
@@ -1119,6 +1188,13 @@ static void draw_summary(XuiWidget *w)
     xui_draw_text(60, y, buf, UI_FG, NULL); y += 24;
     snprintf(buf, sizeof buf, "NVIDIA:      %s%s", nv_driver_human(W.profile.nv_driver),
              W.profile.nv_modeset ? " — modeset on" : "");
+    xui_draw_text(60, y, buf, UI_FG, NULL); y += 24;
+    snprintf(buf, sizeof buf, "Privilege:   %s%s%s%s",
+             esc_tool_str(W.profile.esc_tool),
+             W.profile.user_privileged ? " (admin)" : "",
+             W.profile.esc_passwordless ? " PASSWORDLESS" : "",
+             W.profile.esc_tool != ESC_NONE && !W.profile.user_privileged
+                 ? " (unprivileged)" : "");
     xui_draw_text(60, y, buf, UI_FG, NULL); y += 24;
     snprintf(buf, sizeof buf, "Disk:        %s (%s)%s%s%s", W.profile.target_disk,
              part_mode_str(W.profile.part_mode),

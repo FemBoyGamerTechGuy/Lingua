@@ -266,7 +266,17 @@ def main():
         shot_page("07-repos")
         click_next()
         shot_page("08-account")
-        # fill the account: click each entry, type a value
+        # privilege FIRST (each pick rebuilds the page, wiping entry widgets —
+        # so all typing happens after the last refresh):
+        # sudo (row 2 of the list at (400,415)) -> admin (400,505) -> passwordless (400,533)
+        drv.click(550, 444)
+        time.sleep(0.6)
+        drv.click(408, 513)
+        time.sleep(0.6)
+        drv.click(408, 541)
+        time.sleep(0.6)
+        shot_page("08b-privilege")
+        # now fill the account fields (no more refreshes after this point)
         drv.click(60 + 150, 172 + 15)      # username entry
         drv.type_text("alice")
         drv.click(400 + 150, 172 + 15)     # full name
@@ -275,7 +285,7 @@ def main():
         drv.type_text("hunter2hunter2")
         drv.click(400 + 150, 332 + 15)     # password repeat
         drv.type_text("hunter2hunter2")
-        shot_page("08b-account-filled")
+        shot_page("08c-account-filled-privileged")
         click_next()
         shot_page("09-storage")
         drv.click(60 + 200, 150 + 20)          # pick first disk
