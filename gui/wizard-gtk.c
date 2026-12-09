@@ -774,8 +774,9 @@ static void smoke_run(void)
             for (int i = 0; i < 100; i++) g_main_context_iteration(NULL, FALSE);
             if (gdk_display_get_default()) {
                 gdk_display_flush(gdk_display_get_default());
-                g_usleep(120000);   /* 120ms settle */
+                g_usleep(400000);   /* 400ms settle for slow cairo blits */
                 gdk_display_flush(gdk_display_get_default());
+                for (int i = 0; i < 60; i++) g_main_context_iteration(NULL, FALSE);
             }
             char cmd[512];
             snprintf(cmd, sizeof cmd,

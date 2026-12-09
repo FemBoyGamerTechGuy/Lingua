@@ -17,8 +17,8 @@ next
 shot shots-gtk/page-09-storage.png
 next
 shot shots-gtk/page-10-boot.png
-next
+goto 10
 shot shots-gtk/page-11-summary.png
-next
+goto 11
 shot shots-gtk/page-12-progress.png
 quit

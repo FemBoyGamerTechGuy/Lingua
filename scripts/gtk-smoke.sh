@@ -35,9 +35,9 @@ next
 shot $SHOTS/page-09-storage.png
 next
 shot $SHOTS/page-10-boot.png
-next
+goto 10
 shot $SHOTS/page-11-summary.png
-next
+goto 11
 shot $SHOTS/page-12-progress.png
 quit
 PAGES
