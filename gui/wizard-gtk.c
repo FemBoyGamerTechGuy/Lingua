@@ -25,11 +25,14 @@
  * computed daemon-side in test mode too) */
 static char *hash_via_daemon(const char *password)
 {
-    /* JSON-escape via the writer (same trick as the X11 wizard) */
+    /* JSON-escape via the writer (same trick as the X11 wizard); rpc()
+     * composes {"op":...,"id":N,<extra>} so extra is a BARE "key":value
+     * pair — NOT an object (that was the bug: malformed JSON, parse
+     * failed, hash came back NULL and the account page blocked) */
     JValue *s = json_new_string(password);
     char *esc = json_write(s, false);        /* "quoted-escaped" */
     json_free(s);
-    char *extra = xasprintf("{\"password\":%s}", esc);
+    char *extra = xasprintf("\"password\":%s", esc);
     free(esc);
     JValue *r = rpc("hash_password", extra);
     free(extra);
@@ -86,15 +89,18 @@ static void sync_inputs(void)
     switch (wizcore_page()) {
     case WC_PAGE_ACCOUNT: {
         const char *u = gtk_editable_get_text(GTK_EDITABLE(PW.user_e));
-        snprintf(WC.profile.username, sizeof WC.profile.username, "%s", u);
-        snprintf(WC.in.password, sizeof WC.in.password, "%s",
-                 gtk_editable_get_text(GTK_EDITABLE(PW.pw_e)));
-        snprintf(WC.in.password2, sizeof WC.in.password2, "%s",
-                 gtk_editable_get_text(GTK_EDITABLE(PW.pw2_e)));
+        if (u[0]) snprintf(WC.profile.username, sizeof WC.profile.username, "%s", u);
+        /* empty entry text must NOT wipe a staged password (the smoke walk
+         * seeds WC.in before widgets exist; also protects a page re-build
+         * from clearing what the user typed before the rebuild) */
+        const char *pw = PW.pw_e ? gtk_editable_get_text(GTK_EDITABLE(PW.pw_e)) : "";
+        const char *pw2 = PW.pw2_e ? gtk_editable_get_text(GTK_EDITABLE(PW.pw2_e)) : "";
+        if (pw[0]) snprintf(WC.in.password, sizeof WC.in.password, "%s", pw);
+        if (pw2[0]) snprintf(WC.in.password2, sizeof WC.in.password2, "%s", pw2);
         WC.in.set_root_password = gtk_check_button_get_active(GTK_CHECK_BUTTON(PW.root_chk));
         WC.profile.ssh_enabled = gtk_check_button_get_active(GTK_CHECK_BUTTON(PW.ssh_chk));
-        snprintf(WC.profile.hostname, sizeof WC.profile.hostname, "%s",
-                 gtk_editable_get_text(GTK_EDITABLE(PW.host_e)));
+        const char *h = PW.host_e ? gtk_editable_get_text(GTK_EDITABLE(PW.host_e)) : "";
+        if (h[0]) snprintf(WC.profile.hostname, sizeof WC.profile.hostname, "%s", h);
         break;
     }
     case WC_PAGE_STORAGE:
@@ -767,16 +773,24 @@ static void smoke_run(void)
         if (!line[0] || line[0] == '#') continue;
         if (str_ieq(line, "next"))      on_next(NULL, NULL);
         else if (str_ieq(line, "back")) on_back(NULL, NULL);
-        else if (str_starts_with(line, "goto ")) wizcore_goto(atoi(line + 5));
+        else if (str_starts_with(line, "goto ")) {
+            wizcore_goto(atoi(line + 5));
+            rebuild_page();      /* the page change must re-render */
+        }
         else if (str_starts_with(line, "shot ")) {
-            /* flush + settle: let the cairo frame actually reach the X
-             * server before ffmpeg grabs it (Xvfb has no compositor) */
-            for (int i = 0; i < 100; i++) g_main_context_iteration(NULL, FALSE);
+            /* cairo-on-Xvfb defers the actual blit; force the frame out:
+             * request a redraw, pump until quiet, flush, sleep, pump, flush */
+            if (g_window) gtk_widget_queue_draw(g_window);
+            for (int i = 0; i < 200 && g_main_context_pending(NULL); i++)
+                g_main_context_iteration(NULL, FALSE);
+            for (int i = 0; i < 60; i++) g_main_context_iteration(NULL, FALSE);
             if (gdk_display_get_default()) {
                 gdk_display_flush(gdk_display_get_default());
-                g_usleep(400000);   /* 400ms settle for slow cairo blits */
-                gdk_display_flush(gdk_display_get_default());
+                g_usleep(250000);
                 for (int i = 0; i < 60; i++) g_main_context_iteration(NULL, FALSE);
+                gdk_display_flush(gdk_display_get_default());
+                g_usleep(150000);
+                gdk_display_flush(gdk_display_get_default());
             }
             char cmd[512];
             snprintf(cmd, sizeof cmd,

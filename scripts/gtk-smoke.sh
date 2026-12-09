@@ -49,7 +49,7 @@ PAGES
 sed -i 's#shot $SHOTS/page-08-account.png#shot $SHOTS/page-08-account.png#' "$SMOKE"
 
 DISPLAY="${DISPLAY:-:99}" GSK_RENDERER="${GSK_RENDERER:-cairo}" \
-LINGUA_GTK_SMOKE="$SMOKE" timeout 60 ./bin/lingua-gui-gtk &
+LINGUA_GUI_TEST=1 LINGUA_GTK_SMOKE="$SMOKE" timeout 60 ./bin/lingua-gui-gtk &
 GUIPID=$!
 wait $GUIPID
 
