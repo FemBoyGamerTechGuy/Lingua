@@ -32,7 +32,6 @@ static XuiWidget *g_luks_pw, *g_luks_pw2;
 static void esc_tool_pick(XuiWidget *l, void *user);
 static void esc_priv_toggle(XuiWidget *w, void *user);
 static void esc_pwless_toggle(XuiWidget *w, void *user);
-static XuiWidget *g_esc_pwless_warn;
 
 /* ------------------------------------------------------------- helpers */
 
