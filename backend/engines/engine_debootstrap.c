@@ -138,6 +138,8 @@ bool engine_debootstrap_install(const LinguaProfile *p, const Disk *disk, char *
         argv_free(&rm);
     }
 
+    engine_install_firstboot(p, err);
+
     LOG_STEP("Debian-family install completed");
     return true;
 }

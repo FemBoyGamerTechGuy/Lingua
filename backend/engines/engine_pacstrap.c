@@ -154,6 +154,7 @@ bool engine_pacstrap_install(const LinguaProfile *p, const Disk *disk, char **er
     chroot_run(LINGUA_TARGET, mk.v, NULL);
     argv_free(&mk);
 
+    engine_install_firstboot(p, err);
     LOG_STEP("Arch Linux install completed");
     return true;
 }

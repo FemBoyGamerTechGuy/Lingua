@@ -96,6 +96,8 @@ bool engine_dnf_install(const LinguaProfile *p, const Disk *disk, char **err)
     write_file_atomic(fb, "RUN_FIRSTBOOT=NO\n", 16);
     free(fb);
 
+    engine_install_firstboot(p, err);
+
     LOG_STEP("Fedora install completed");
     return true;
 }

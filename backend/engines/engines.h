@@ -44,6 +44,12 @@ const Engine *engine_for(const char *distro);
 bool engine_chroot_ok(const char *target, char **err);
 bool engine_set_timezone(const LinguaProfile *p, char **err);
 bool engine_set_locale(const LinguaProfile *p, char **err);
+
+/* One-shot first-boot service (locale/initramfs regen; self-removing).
+ * Install at the end of every engine install. Phase 3. */
+bool engine_install_firstboot(const LinguaProfile *p, char **err);
+const char *firstboot_script_text(void);     /* unit-tested content */
+const char *firstboot_unit_text(void);
 bool engine_set_hostname(const LinguaProfile *p, char **err);
 bool engine_gen_fstab(const LinguaProfile *p, char **err);
 bool engine_install_nvidia(const LinguaProfile *p, char **err);

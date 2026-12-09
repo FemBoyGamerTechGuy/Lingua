@@ -9,6 +9,7 @@
 #include "../common/lingua.h"
 #include "../common/profile.h"
 #include "../common/sysinfo.h"
+#include "../common/proc.h"
 #include "../common/util.h"
 #include "../backend/catalog.h"
 #include "../backend/disks.h"
@@ -20,6 +21,7 @@
 #include "../gui/worldmap_geo.h"
 #include "../gui/worldmap_data.h"
 #include <ctype.h>
+#include <unistd.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -665,6 +667,37 @@ static void test_mirrors(void)
     }
 }
 
+/* ------------------------------------------------------------------ firstboot */
+
+static void test_firstboot_content(void)
+{
+    const char *sc = firstboot_script_text();
+    CHECK(strstr(sc, "locale-gen") != NULL, "firstboot regenerates locale");
+    CHECK(strstr(sc, "mkinitcpio -P") != NULL, "arch initramfs path");
+    CHECK(strstr(sc, "update-initramfs -u -k all") != NULL, "debian initramfs path");
+    CHECK(strstr(sc, "dracut --force --regenerate-all") != NULL, "fedora initramfs path");
+    CHECK(strstr(sc, "xbps-reconfigure -f linux") != NULL, "void initramfs path");
+    CHECK(strstr(sc, "rm -f \"$0\"") != NULL, "script self-deletes");
+    CHECK(strstr(sc, "systemctl disable lingua-firstboot") != NULL,
+          "service disables itself");
+    /* sh syntax sanity: write it out and let sh -n parse it */
+    char *tmp = xasprintf("/tmp/lingua-fb-test-%d.sh", (int)getpid());
+    if (write_file_atomic(tmp, sc, strlen(sc)) == 0) {
+        char *res = run_capture((char *[]){ "sh", "-n", tmp, NULL });
+        CHECK(res != NULL, "firstboot script passes sh -n");
+        free(res);
+        unlink(tmp);
+    }
+    free(tmp);
+
+    const char *un = firstboot_unit_text();
+    CHECK(strstr(un, "[Unit]") != NULL, "unit has [Unit]");
+    CHECK(strstr(un, "Type=oneshot") != NULL, "unit is oneshot");
+    CHECK(strstr(un, "ConditionPathExists=/usr/lib/lingua/firstboot.sh") != NULL,
+          "unit conditions on the script (safe if removed)");
+    CHECK(strstr(un, "WantedBy=multi-user.target") != NULL, "unit enabled for multi-user");
+}
+
 /* ------------------------------------------------------------------ worldmap */
 
 static void test_worldmap(void)
@@ -742,6 +775,7 @@ int main(void)
     test_wifi_parse();
     test_storage_stack();
     test_mirrors();
+    test_firstboot_content();
     test_worldmap();
 
     printf("\n%d tests, %d failures\n", tests_run, tests_failed);
