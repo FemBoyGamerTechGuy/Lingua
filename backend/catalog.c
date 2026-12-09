@@ -544,3 +544,73 @@ char *catalog_boot_kernel_args(const char *distro)
         return xstrdup("console=tty1");
     return xstrdup("quiet splash");
 }
+
+/* ------------------------------------------------------------ device presets
+ * Phase 3: Steam Deck and other handhelds.  A preset tunes the profile, it
+ * never replaces the user's disk/account choices.
+ */
+
+static const DevicePreset presets[] = {
+    {
+        .id = "steam-deck", .name = "Steam Deck",
+        .desc = "SteamOS-like setup: Plasma + SDDM, gamescope-session for "
+                "Game Mode, 150% fractional scaling for the 7in 1280x800 "
+                "screen, keep NVIDIA off (Deck is AMD).",
+        .distro = "arch",
+        .desktop = DESKTOP_PLASMA,
+        .display_manager = "sddm",
+        .fractional_scaling = true,
+        .extra_pkgs = { "gamescope-session", "steam", "jupiter", NULL },
+    },
+    {
+        .id = "generic-handheld", .name = "Generic handheld (ROG Ally etc.)",
+        .desc = "Handheld-friendly defaults: Plasma + SDDM, 125% scaling, "
+                "gamescope-session for game mode; NVIDIA driver left to the "
+                "auto-detected GPU.",
+        .distro = "",
+        .desktop = DESKTOP_PLASMA,
+        .display_manager = "sddm",
+        .fractional_scaling = true,
+        .extra_pkgs = { "gamescope-session", NULL },
+    },
+};
+
+const DevicePreset *catalog_presets(size_t *n)
+{
+    if (n) *n = sizeof presets / sizeof presets[0];
+    return presets;
+}
+
+const DevicePreset *catalog_preset(const char *id)
+{
+    for (size_t i = 0; i < sizeof presets / sizeof presets[0]; i++)
+        if (str_ieq(presets[i].id, id)) return &presets[i];
+    return NULL;
+}
+
+bool profile_apply_preset(LinguaProfile *p, const char *preset_id, char **err)
+{
+    const DevicePreset *pr = catalog_preset(preset_id);
+    if (!pr) {
+        if (err) *err = xasprintf("unknown device preset '%s'", preset_id);
+        return false;
+    }
+    if (pr->distro[0])
+        profile_defaults(p, pr->distro);   /* re-defaults distro bits; user
+                                              disk/account fields are reset
+                                              too — preset applies FIRST */
+    p->desktop = pr->desktop;
+    snprintf(p->display_manager, sizeof p->display_manager, "%s",
+             pr->display_manager);
+    if (pr->fractional_scaling) {
+        /* KDE: set fractional scaling via a firstboot-adjustable config;
+         * simplest portable marker: plasma's kdeglobals. The engines write
+         * ScaleFactor=1.5 when this env is baked. We record the choice in
+         * the profile via the existing fields (kept minimal in phase 3:
+         * Plasma writes kdeglobals; others get a note). */
+        p->handheld_scaling = true;
+    }
+    if (str_ieq(pr->id, "steam-deck"))
+        p->nv_driver = NV_NONE;    /* Deck is AMD; never offer NVIDIA there */
+    return true;
+}

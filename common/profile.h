@@ -144,6 +144,10 @@ typedef struct {
 
     char     hostname[64];
     bool     ssh_enabled;
+    bool     handheld_scaling;    /* device preset: fractional scaling for
+                                    small screens (writes Plasma kdeglobals
+                                    ScaleFactor via the engines) */
+    char     device_preset[32];   /* "" or steam-deck / generic-handheld */
 } LinguaProfile;
 
 /* Build a profile with safe defaults for a distro. */

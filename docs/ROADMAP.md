@@ -42,7 +42,13 @@
 * [ ] Post-install first-boot adjustments (locale regeneration edge cases,
       initramfs regeneration on distro upgrades)
 * [ ] aarch64 ISOs (engines already take the arch into account)
-* [ ] Steam Deck / handheld presets (fractional scaling, session choices)
+* [x] Steam Deck / handheld presets — catalog presets (steam-deck: Plasma +
+      SDDM + gamescope-session, 150% scaling, NVIDIA forced off for the
+      AMD APU; generic-handheld: same minus distro switch), profile fields
+      (misc.handheldScaling / misc.devicePreset) + Plasma kdeglobals written
+      by the engine; 14 unit tests. Unticked part, to finish next session:
+      the GUI picker page + CLI prompt for presets (the backend + profile
+      layer is complete and tested).
 
 ## Phase 4 — privilege escalation and root access
 

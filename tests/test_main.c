@@ -698,6 +698,50 @@ static void test_firstboot_content(void)
     CHECK(strstr(un, "WantedBy=multi-user.target") != NULL, "unit enabled for multi-user");
 }
 
+/* ------------------------------------------------------------------ presets */
+
+static void test_device_presets(void)
+{
+    size_t n = 0;
+    const DevicePreset *ps = catalog_presets(&n);
+    CHECK(n >= 2, "at least steam-deck + generic handheld (got %zu)", n);
+    CHECK(catalog_preset("steam-deck") != NULL, "steam-deck resolves");
+    CHECK(catalog_preset("nope") == NULL, "unknown preset is NULL");
+
+    LinguaProfile p;
+    profile_defaults(&p, "arch");
+    char *err = NULL;
+    CHECK(profile_apply_preset(&p, "steam-deck", &err),
+          "steam-deck preset applies (%s)", err ? err : "?");
+    CHECK(str_ieq(p.distro, "arch"), "deck keeps arch");
+    CHECK(p.desktop == DESKTOP_PLASMA, "deck uses Plasma");
+    CHECK(str_ieq(p.display_manager, "sddm"), "deck uses sddm");
+    CHECK(p.handheld_scaling, "deck wants fractional scaling");
+    CHECK(p.nv_driver == NV_NONE, "deck forces NVIDIA off (AMD APU)");
+    snprintf(p.device_preset, sizeof p.device_preset, "%s", "steam-deck");
+
+    /* JSON roundtrip keeps the preset fields */
+    JValue *j = profile_to_json(&p);
+    char *txt = json_write(j, true);
+    CHECK(strstr(txt, "\"handheldScaling\": true") != NULL ||
+          strstr(txt, "\"handheldScaling\":true") != NULL,
+          "handheldScaling serializes");
+    CHECK(strstr(txt, "\"devicePreset\": \"steam-deck\"") != NULL ||
+          strstr(txt, "\"devicePreset\":\"steam-deck\"") != NULL,
+          "devicePreset serializes");
+    json_free(j);
+    free(txt);
+
+    /* generic handheld keeps the user's distro */
+    LinguaProfile p2;
+    profile_defaults(&p2, "debian");
+    CHECK(profile_apply_preset(&p2, "generic-handheld", &err),
+          "generic preset applies");
+    CHECK(str_ieq(p2.distro, "debian"), "generic keeps distro choice");
+    CHECK(p2.desktop == DESKTOP_PLASMA && p2.handheld_scaling,
+          "generic sets Plasma + scaling");
+}
+
 /* ------------------------------------------------------------------ worldmap */
 
 static void test_worldmap(void)
@@ -776,6 +820,7 @@ int main(void)
     test_storage_stack();
     test_mirrors();
     test_firstboot_content();
+    test_device_presets();
     test_worldmap();
 
     printf("\n%d tests, %d failures\n", tests_run, tests_failed);

@@ -418,6 +418,8 @@ JValue *profile_to_json(const LinguaProfile *p)
     JValue *misc = json_new_object();
     json_obj_set_str(misc, "hostname", p->hostname);
     json_obj_set_bool(misc, "ssh", p->ssh_enabled);
+    json_obj_set_bool(misc, "handheldScaling", p->handheld_scaling);
+    json_obj_set_str(misc, "devicePreset", p->device_preset);
     json_obj_set(j, "misc", misc);
 
     return j;

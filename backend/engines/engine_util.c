@@ -393,6 +393,20 @@ bool engine_install_desktop(const LinguaProfile *p, char **err)
         argv_free(&s);
         free(svc);
     }
+    /* device preset: fractional scaling for small handheld screens */
+    if (p->handheld_scaling && p->desktop == DESKTOP_PLASMA) {
+        char *kg_dir = xasprintf("%s/etc/skel/.config", LINGUA_TARGET);
+        mkdir_p(kg_dir);
+        free(kg_dir);
+        char *kg = xasprintf("%s/etc/skel/.config/kdeglobals", LINGUA_TARGET);
+        static const char *kg_txt =
+            "[KScreen]\n"
+            "ScaleFactor=1.5\n";
+        write_file_atomic(kg, kg_txt, strlen(kg_txt));
+        free(kg);
+        LOG_STEP("Handheld scaling configured (Plasma 150%%)");
+    }
+
     return true;
 }
 

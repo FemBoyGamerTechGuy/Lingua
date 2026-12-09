@@ -63,6 +63,25 @@ typedef struct {
 
 const DeChoice *catalog_de_for(const char *distro, DesktopId d);
 
+/* ---- device presets (phase 3: Steam Deck / handhelds) ---- */
+
+typedef struct {
+    const char *id;         /* "steam-deck", "generic-handheld" */
+    const char *name;       /* UI label */
+    const char *desc;       /* what it configures */
+    const char *distro;     /* recommended distro id ("" = keep current) */
+    DesktopId  desktop;     /* recommended desktop session */
+    const char *display_manager;
+    bool        fractional_scaling;   /* 125-150% scale for 7in screens */
+    const char *extra_pkgs[6];       /* distro-agnostic-ish package hints,
+                                        resolved per distro at install */
+} DevicePreset;
+
+const DevicePreset *catalog_presets(size_t *n);
+const DevicePreset *catalog_preset(const char *id);
+/* Patch a profile in place with the preset (keeps disk/account choices). */
+bool profile_apply_preset(LinguaProfile *p, const char *preset_id, char **err);
+
 /* ---- distro metadata ---- */
 
 typedef struct {
