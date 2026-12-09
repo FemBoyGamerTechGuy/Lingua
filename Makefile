@@ -113,3 +113,20 @@ clean:
 	rm -rf $(OBJS_DIR) $(BIN)
 
 .PHONY: all check clean install
+
+# ---- phase 5: GTK4 wizard (optional target; built when gtk4 is available) -------
+GTK4_CFLAGS := $(shell pkg-config --cflags gtk4 2>/dev/null)
+GTK4_LIBS   := $(shell pkg-config --libs gtk4 2>/dev/null)
+GTK_SRC     := gui/wizard-gtk.c gui/wizard-core.c gui/lingua-gui-gtk.c gui/daemon.c
+
+ifneq ($(GTK4_LIBS),)
+.PHONY: gui-gtk
+gui-gtk: $(OBJS_DIR)/libcommon.a $(OBJS_DIR)/libbackend.a
+	@mkdir -p $(BIN)
+	$(CC) $(CFLAGS) $(ALL_INC) $(GTK4_CFLAGS) $(GTK_SRC) \
+	      $(OBJS_DIR)/libcommon.a $(OBJS_DIR)/libbackend.a \
+	      -o $(BIN)/lingua-gui-gtk $(GTK4_LIBS) $(LIBS)
+else
+gui-gtk:
+	@echo "gtk4 not found (pkg-config gtk4): skipping the GTK4 wizard target"
+endif
