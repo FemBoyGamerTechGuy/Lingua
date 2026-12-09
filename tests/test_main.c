@@ -1,0 +1,445 @@
+/*
+ * test_main.c — unit tests for the Lingua core (no root, no disk access).
+ * Part of Lingua. SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Plain assert-style tests with a simple TAP-ish output; runs as the
+ * `make check` target. Everything tested here works on any machine.
+ */
+#include "../common/json.h"
+#include "../common/lingua.h"
+#include "../common/profile.h"
+#include "../common/sysinfo.h"
+#include "../common/util.h"
+#include "../backend/catalog.h"
+#include "../backend/disks.h"
+#include "../backend/engines/engines.h"
+#include "../backend/bootloader.h"
+#include "../backend/locale.h"
+#include "../backend/net.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int tests_run = 0, tests_failed = 0;
+
+#define CHECK(cond, ...) do { \
+    tests_run++; \
+    if (!(cond)) { \
+        tests_failed++; \
+        printf("FAIL %s:%d: ", __FILE__, __LINE__); \
+        printf(__VA_ARGS__); \
+        printf("\n"); \
+    } else { \
+        printf("ok   %d - ", tests_run); \
+        printf(__VA_ARGS__); \
+        printf("\n"); \
+    } \
+} while (0)
+
+/* externs for testing (defined in backend sources) */
+char *nix_render_config(const LinguaProfile *p);
+void net_wifi_add(WifiList *l, const char *ssid, int sig, const char *sec_blob);
+
+/* ------------------------------------------------------------------ util */
+
+static void test_util(void)
+{
+    char *s = str_replace_all("hello $USER and $USER again", "$USER", "you");
+    CHECK(strcmp(s, "hello you and you again") == 0, "str_replace_all both occurrences");
+    free(s);
+
+    CHECK(str_ieq("Debian", "debian"), "str_ieq case-insensitive");
+    CHECK(str_starts_with("/dev/vda1", "/dev/"), "str_starts_with");
+    CHECK(str_ends_with("image.iso", ".iso"), "str_ends_with");
+
+    char **v = str_split("a,b,c", ',', NULL);
+    CHECK(strcmp(v[0], "a") == 0 && strcmp(v[2], "c") == 0, "str_split 3 parts");
+    strv_free(v, 3);
+
+    uint64_t p = size_parse("512M");
+    CHECK(p > 0, "size_parse");
+    char *h = size_human(1024ULL * 1024 * 1024 * 5);
+    CHECK(strstr(h, "GiB"), "size_human GiB");
+    free(h);
+}
+
+/* ------------------------------------------------------------------ json */
+
+static void test_json(void)
+{
+    const char *src =
+        "{\"name\":\"lingua\",\"version\":1,\"ok\":true,\"nested\":{\"a\":[1,2,3]},"
+        "\"esc\":\"line\\nbreak \\u00e9\"}";
+    const char *err = NULL;
+    JValue *j = json_parse(src, &err);
+    CHECK(j != NULL, "json_parse ok (%s)", err ? err : "");
+    if (j) {
+        CHECK(strcmp(json_obj_get_str(j, "name", "?"), "lingua") == 0, "string field");
+        CHECK(json_obj_get_num(j, "version", 0) == 1, "number field");
+        CHECK(json_obj_get_bool(j, "ok", false), "bool field");
+        JValue *nested = json_obj_get(j, "nested");
+        CHECK(nested && nested->type == JV_OBJECT, "nested object");
+        JValue *arr = json_obj_get(nested, "a");
+        CHECK(arr && arr->type == JV_ARRAY && arr->n == 3, "nested array");
+        const char *esc = json_obj_get_str(j, "esc", "");
+        CHECK(strstr(esc, "\n") != NULL, "escape \\n decoded");
+        json_free(j);
+    }
+
+    /* writer round-trip */
+    JValue *o = json_new_object();
+    json_obj_set_str(o, "k", "v\"x\\");
+    json_obj_set_num(o, "n", 42);
+    json_obj_set(o, "arr", json_new_array());
+    char *out = json_write(o, false);
+    const char *err2 = NULL;
+    JValue *j2 = json_parse(out, &err2);
+    CHECK(j2 != NULL, "writer output parses back (%s)", err2 ? err2 : "");
+    CHECK(strcmp(json_obj_get_str(j2, "k", "?"), "v\"x\\") == 0, "quote/backslash round-trip");
+    json_free(j2);
+    free(out);
+    json_free(o);
+
+    /* malformed input must fail */
+    JValue *bad = json_parse("{\"a\":}", NULL);
+    CHECK(bad == NULL, "malformed JSON rejected");
+    JValue *bad2 = json_parse("{\"a\":1}trailing", NULL);
+    CHECK(bad2 == NULL, "trailing data rejected");
+}
+
+/* ------------------------------------------------------------------ profile */
+
+static void test_profile_roundtrip(void)
+{
+    LinguaProfile p;
+    profile_defaults(&p, "arch");
+    snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+    snprintf(p.username, sizeof p.username, "alice");
+    char *hash = password_hash("correct horse battery staple");
+    snprintf(p.password_hash, sizeof p.password_hash, "%s", hash);
+    free(hash);
+    p.repo_nonfree = true;
+    p.nv_driver = NV_OPEN;
+    p.nv_modeset = true;
+    p.desktop = DESKTOP_PLASMA;
+    p.part_mode = PART_MODE_GUIDED;
+
+    /* guided plan generation first */
+    Disk d = { .path = "/dev/vda", .size_bytes = 80ULL * 1024 * 1024 * 1024 };
+    char *err = NULL;
+    bool planned = disks_plan_guided(&d, true, &p, &err);
+    CHECK(planned, "guided plan generated (%s)", err ? err : "?");
+    CHECK(p.n_parts == 3, "UEFI guided = ESP+swap+root (got %zu)", p.n_parts);
+    bool esp_ok = false, swap_ok = false, root_ok = false;
+    for (size_t i = 0; i < p.n_parts; i++) {
+        if (disks_is_esp(&p.parts[i])) esp_ok = p.parts[i].size_mib == 512;
+        if (p.parts[i].fs == FS_SWAP) swap_ok = true;
+        if (str_ieq(p.parts[i].mountpoint, "/")) root_ok = p.parts[i].size_mib == 0;
+    }
+    CHECK(esp_ok, "ESP 512MiB at /boot/efi");
+    CHECK(swap_ok, "swap present");
+    CHECK(root_ok, "root uses rest of disk");
+
+    /* to JSON */
+    JValue *j = profile_to_json(&p);
+    char *text = json_write(j, true);
+    json_free(j);
+
+    /* back */
+    const char *jerr = NULL;
+    j = json_parse(text, &jerr);
+    CHECK(j != NULL, "profile JSON parses (%s)", jerr ? jerr : "");
+    LinguaProfile p2;
+    char *perr = NULL;
+    bool ok = profile_from_json(&p2, j, &perr);
+    CHECK(ok, "profile_from_json (%s)", perr ? perr : "?");
+    CHECK(str_ieq(p2.distro, "arch"), "distro survived");
+    CHECK(p2.nv_driver == NV_OPEN, "nvidia driver survived");
+    CHECK(p2.desktop == DESKTOP_PLASMA, "desktop survived");
+    CHECK(p2.n_parts == p.n_parts, "partition plan survived");
+    CHECK(p2.password_hash[0] == '$', "password stored as crypt hash");
+    json_free(j);
+    free(text);
+}
+
+static void test_profile_validation(void)
+{
+    LinguaProfile p;
+    profile_defaults(&p, "debian");
+    char *hash = password_hash("pw12345");
+    snprintf(p.password_hash, sizeof p.password_hash, "%s", hash);
+    free(hash);
+
+    /* no disk */
+    char *e = profile_validate(&p, true);
+    CHECK(e != NULL, "no target disk rejected");
+    free(e);
+
+    snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+
+    /* systemd-boot on BIOS firmware must be rejected */
+    p.bootloader = BOOTLOADER_SYSTEMD_BOOT;
+    e = profile_validate(&p, false);
+    CHECK(e && strstr(e, "BIOS"), "systemd-boot refused on BIOS");
+    free(e);
+    p.bootloader = BOOTLOADER_GRUB;
+
+    /* NVIDIA without nonfree repo must be rejected with a pointer to the (i) */
+    p.nv_driver = NV_PROPRIETARY;
+    p.repo_nonfree = false;
+    e = profile_validate(&p, true);
+    CHECK(e && strstr(e, "non-free repository"), "nvidia without repo refused");
+    free(e);
+    p.repo_nonfree = true;
+    e = profile_validate(&p, true);
+    CHECK(e == NULL, "nvidia with nonfree ok (%s)", e ? e : "");
+    free(e);
+
+    /* open module requires modeset */
+    p.nv_driver = NV_OPEN;
+    p.nv_modeset = false;
+    e = profile_validate(&p, true);
+    CHECK(e && strstr(e, "modeset"), "open module without modeset refused");
+    free(e);
+    p.nv_modeset = true;
+    e = profile_validate(&p, true);
+    CHECK(e == NULL, "open module with modeset ok");
+    free(e);
+
+    /* manual layout without root */
+    p.part_mode = PART_MODE_MANUAL;
+    p.n_parts = 1;
+    memset(&p.parts[0], 0, sizeof p.parts[0]);
+    snprintf(p.parts[0].mountpoint, sizeof p.parts[0].mountpoint, "/home");
+    e = profile_validate(&p, true);
+    CHECK(e != NULL, "manual layout without root refused");
+    free(e);
+
+    /* username sanity */
+    p.part_mode = PART_MODE_GUIDED;
+    snprintf(p.username, sizeof p.username, "bad user!");
+    e = profile_validate(&p, true);
+    CHECK(e != NULL, "bad username refused");
+    free(e);
+}
+
+/* ------------------------------------------------------------------ catalog */
+
+static void test_catalog(void)
+{
+    size_t n = 0;
+    (void)catalog_all(&n);
+    CHECK(n == 6, "six distros in catalog (got %zu)", n);
+
+    /* distro-aware repos: Debian shows non-free/contrib; Fedora shows RPM Fusion */
+    size_t nr = 0;
+    const RepoToggle *rd = catalog_repos_for("debian", &nr);
+    CHECK(nr >= 1 && strstr(rd[0].name, "non-free") != NULL, "debian repos mention non-free");
+    const RepoToggle *rf = catalog_repos_for("fedora", &nr);
+    CHECK(rf != NULL && strstr(rf[0].name, "RPM Fusion") != NULL, "fedora repos mention RPM Fusion");
+    const RepoToggle *ra = catalog_repos_for("arch", &nr);
+    bool has_multilib_testing = false;
+    for (size_t i = 0; ra && i < nr; i++)
+        if (strstr(ra[i].name, "multilib-testing") || strstr(ra[i].name, "extra-testing"))
+            has_multilib_testing = true;
+    CHECK(has_multilib_testing, "arch repos include extra-testing/multilib-testing");
+    CHECK(catalog_repos_for("gentoo", &nr) == NULL, "unknown distro repos = NULL");
+
+    /* NVIDIA choices per distro */
+    size_t nc = 0;
+    const NvChoice *nva = catalog_nv_choices("arch", &nc);
+    CHECK(nc >= 2, "arch nvidia choices");
+    bool open_first = strcmp(nva[0].packages[0], "nvidia-open") == 0;
+    CHECK(open_first, "arch standard driver is nvidia-open (verified live)");
+    CHECK(catalog_nv_recommended("arch") == NV_OPEN, "arch recommendation = open");
+    CHECK(catalog_nv_recommended("debian") == NV_PROPRIETARY, "debian recommendation = proprietary");
+
+    const NvChoice *nvv = catalog_nv_choices("void", &nc);
+    bool has390 = false, has470 = false;
+    for (size_t i = 0; i < nc; i++) {
+        if (strstr(nvv[i].summary, "390")) has390 = true;
+        if (strstr(nvv[i].summary, "470")) has470 = true;
+    }
+    CHECK(has390 && has470, "void offers 390 + 470 legacy branches (verified live)");
+
+    /* desktops per distro */
+    const DeChoice *de = catalog_de_for("void", DESKTOP_GNOME);
+    CHECK(de && strcmp(de->packages[0], "gnome") == 0, "void gnome metapackage");
+    de = catalog_de_for("ubuntu", DESKTOP_GNOME);
+    CHECK(de && strcmp(de->packages[0], "ubuntu-desktop-minimal") == 0, "ubuntu gnome meta");
+    de = catalog_de_for("debian", DESKTOP_PLASMA);
+    CHECK(de && strcmp(de->packages[0], "kde-plasma-desktop") == 0, "debian kde meta");
+    CHECK(catalog_de_for("fedora", DESKTOP_BUDGIE) == NULL, "fedora has no budgie (correct)");
+
+    /* engines */
+    CHECK(engine_for("arch") && str_ieq(engine_for("arch")->id, "pacstrap"), "arch engine = pacstrap");
+    CHECK(engine_for("debian") && str_ieq(engine_for("debian")->binary, "debootstrap"), "debian engine");
+    CHECK(engine_for("void") && str_ieq(engine_for("void")->id, "xbps"), "void engine = xbps");
+    CHECK(engine_for("nixos") && str_ieq(engine_for("nixos")->binary, "nixos-install"), "nixos engine");
+    CHECK(engine_for("fedora")->install == engine_dnf_install, "fedora engine function wired");
+}
+
+/* ------------------------------------------------------------------ partitioning */
+
+static void test_partitioning(void)
+{
+    LinguaProfile p;
+    profile_defaults(&p, "debian");
+    p.swap_enabled = true;
+    p.swap_mib = 2048;
+
+    Disk big = { .path = "/dev/vda", .size_bytes = 64ULL * 1024 * 1024 * 1024 };
+    char *err = NULL;
+    CHECK(disks_plan_guided(&big, true, &p, &err), "UEFI plan on 64G");
+    free(err); err = NULL;
+    CHECK(p.n_parts == 3, "UEFI: ESP+swap+root");
+    CHECK(disks_is_esp(&p.parts[0]), "first part is ESP");
+
+    char *script = disks_sfdisk_script(&big, &p);
+    CHECK(strstr(script, "label: gpt"), "sfdisk script uses GPT");
+    CHECK(strstr(script, "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"), "ESP partition type GUID");
+    CHECK(strstr(script, "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F"), "swap type GUID");
+    free(script);
+
+    /* BIOS plan has no ESP */
+    LinguaProfile pb;
+    profile_defaults(&pb, "debian");
+    pb.swap_enabled = false;
+    CHECK(disks_plan_guided(&big, false, &pb, &err), "BIOS plan");
+    CHECK(pb.n_parts == 1, "BIOS: root only");
+    CHECK(str_ieq(pb.parts[0].mountpoint, "/"), "BIOS root partition");
+    free(err); err = NULL;
+
+    /* small disk refusal */
+    Disk small = { .path = "/dev/vdb", .size_bytes = 2ULL * 1024 * 1024 * 1024 };
+    CHECK(!disks_plan_guided(&small, true, &p, &err), "small disk refused");
+    CHECK(err != NULL, "small disk has an error message");
+    free(err);
+}
+
+/* ------------------------------------------------------------------ bootloader */
+
+static void test_bootloader(void)
+{
+    BootloaderOptions bios = bootloader_available(false);
+    CHECK(bios.grub && bios.limine, "BIOS offers GRUB and Limine");
+    CHECK(!bios.systemd_boot && !bios.efistub, "BIOS hides UEFI-only loaders");
+
+    BootloaderOptions uefi = bootloader_available(true);
+    CHECK(uefi.grub && uefi.limine && uefi.systemd_boot && uefi.efistub,
+          "UEFI offers all four");
+
+    LinguaProfile p;
+    profile_defaults(&p, "debian");
+    char *conf = bootloader_limine_conf(&p, "linux", "1234-abcd");
+    CHECK(strstr(conf, "protocol: linux"), "limine.conf uses v12 linux protocol");
+    CHECK(strstr(conf, "path: boot():/boot/vmlinuz-linux"), "limine.conf kernel path");
+    CHECK(strstr(conf, "module_path: boot():/boot/initramfs-linux.img"), "limine.conf initramfs");
+    CHECK(strstr(conf, "root=UUID=1234-abcd"), "limine.conf root uuid cmdline");
+    free(conf);
+
+    char *grub = bootloader_grub_cfg(&p, "1234-abcd");
+    CHECK(strstr(grub, "menuentry"), "grub.cfg has a menuentry");
+    CHECK(strstr(grub, "search --no-floppy --fs-uuid"), "grub.cfg searches by uuid");
+    free(grub);
+}
+
+/* ------------------------------------------------------------------ nixos config */
+
+static void test_nix_config(void)
+{
+    LinguaProfile p;
+    profile_defaults(&p, "nixos");
+    snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+    snprintf(p.username, sizeof p.username, "alice");
+    char *hash = password_hash("pw");
+    snprintf(p.password_hash, sizeof p.password_hash, "%s", hash);
+    free(hash);
+    p.nv_driver = NV_OPEN;
+    p.nv_modeset = true;
+    p.repo_nonfree = true;
+    p.desktop = DESKTOP_GNOME;
+    p.bootloader = BOOTLOADER_LIMINE;
+
+    char *cfg = nix_render_config(&p);
+    CHECK(strstr(cfg, "boot.loader.limine.enable = true"), "nixos limine option (verified in 26.11)");
+    CHECK(strstr(cfg, "hardware.nvidia.open = true"), "nixos nvidia open option");
+    CHECK(strstr(cfg, "hardware.nvidia.modesetting.enable = true"), "nixos modeset option");
+    CHECK(strstr(cfg, "services.desktopManager.gnome.enable"), "nixos gnome option");
+    CHECK(strstr(cfg, "initialHashedPassword"), "nixos hashed password (no plaintext)");
+    CHECK(strstr(cfg, "nixpkgs.config.allowUnfree = true"), "nixos allowUnfree for nvidia");
+    CHECK(strstr(cfg, "users.users.alice"), "nixos user block");
+    CHECK(!strstr(cfg, "pw"), "nixos config has no plaintext password");
+    free(cfg);
+}
+
+/* ------------------------------------------------------------------ timezones */
+
+static void test_timezones(void)
+{
+    /* use the host tzdata files if present, else the bundled copies */
+    const char *iso = path_exists(LINGUA_ISO3166_PATH) ? LINGUA_ISO3166_PATH : "/usr/share/zoneinfo/iso3166.tab";
+    const char *z1970 = path_exists(LINGUA_ZONE1970_PATH) ? LINGUA_ZONE1970_PATH : "/usr/share/zoneinfo/zone1970.tab";
+
+    if (!path_exists(iso) || !path_exists(z1970)) {
+        printf("skip timezone data test (no tzdata on this host)\n");
+        return;
+    }
+    CountryList cl;
+    CHECK(countries_load(&cl, iso), "countries load");
+    bool found_fr = false, found_us = false;
+    for (size_t i = 0; i < cl.n; i++) {
+        if (str_ieq(cl.countries[i].code, "FR")) found_fr = true;
+        if (str_ieq(cl.countries[i].code, "US")) found_us = true;
+    }
+    CHECK(found_fr && found_us, "FR and US in country list");
+
+    ZoneSet zs;
+    CHECK(zones_for_country("FR", &zs, z1970), "zones for France");
+    bool paris = false;
+    for (size_t i = 0; i < zs.n; i++)
+        if (strcmp(zs.zones[i], "Europe/Paris") == 0) paris = true;
+    CHECK(paris, "France default zone is Europe/Paris");
+
+    const char *def = zone_default_for_country("FR", z1970);
+    CHECK(strcmp(def, "Europe/Paris") == 0, "country->default zone");
+}
+
+/* ------------------------------------------------------------------ wifi (parse only) */
+
+static void test_wifi_parse(void)
+{
+    /* net_wifi_add is a pure data function; exercise dedupe + security */
+    WifiList l;
+    memset(&l, 0, sizeof l);
+    net_wifi_add(&l, "HomeNet", -52, "RSN: * Version 1; group cipher; pairwise");
+    net_wifi_add(&l, "Cafe", -80, "WPA: * Version 1");
+    net_wifi_add(&l, "HomeNet", -61, "RSN: * Version 1");
+    net_wifi_add(&l, "OpenNet", -70, "");
+    CHECK(l.n == 3, "dedupe by SSID");
+    CHECK(strcmp(l.nets[0].ssid, "HomeNet") == 0 && l.nets[0].signal_dbm == -52,
+          "stronger signal kept");
+    CHECK(strcmp(l.nets[1].security, "WPA2") == 0 || strcmp(l.nets[1].security, "WPA") == 0,
+          "security classified");
+    CHECK(l.nets[3 - 1].open, "no RSN => open net");
+}
+
+/* ------------------------------------------------------------------ main */
+
+int main(void)
+{
+    test_util();
+    test_json();
+    test_profile_roundtrip();
+    test_profile_validation();
+    test_catalog();
+    test_partitioning();
+    test_bootloader();
+    test_nix_config();
+    test_timezones();
+    test_wifi_parse();
+
+    printf("\n%d tests, %d failures\n", tests_run, tests_failed);
+    return tests_failed == 0 ? 0 : 1;
+}

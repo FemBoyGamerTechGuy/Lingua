@@ -1,0 +1,78 @@
+# Lingua — testing (QEMU only)
+
+Lingua phase 1 is **VM-only by design**: the installer refuses bare metal
+(see SECURITY.md). All testing happens in QEMU/KVM against qcow2 disks.
+
+## Setup
+
+```sh
+./scripts/make-vdisk.sh --name testdisk --size 40G   # disposable target
+./scripts/run-qemu.sh --iso lingua-7.3.8.iso --disk testdisk.qcow2
+```
+
+Use `--snapshot` for a throwaway run (disk untouched), omit it to really
+install. `--uefi` for the UEFI path, default is BIOS/SeaBIOS.
+`--serial` for headless/serial-console runs.
+
+## Host-side tests (no VM needed)
+
+```sh
+make check     # 94 unit tests: JSON, profile round-trip + validation rules,
+              # catalog data (package names), partition planning, bootloader
+              # policy, Limine config syntax, NixOS option names, wifi parse
+./bin/lingua dryrun profiles/arch-plasma.json   # plan only, prints sfdisk script
+```
+
+## The QEMU matrix (run before any release)
+
+| # | Scenario | Expect |
+|---|---|---|
+| 1 | BIOS + Debian + GNOME + GRUB | installs, boots to gdm |
+| 2 | BIOS + Arch + Plasma + Limine | installs, boots to sddm |
+| 3 | UEFI + Debian + GRUB | ESP created, boots via `Lingua` boot entry |
+| 4 | UEFI + Arch + systemd-boot | `bootctl install` OK, boots |
+| 5 | UEFI + Fedora 45 + GNOME + RPM Fusion | RPM Fusion release RPMs install |
+| 6 | BIOS + Void + GNOME | runit services linked, boots |
+| 7 | UEFI + NixOS 26.11 + limine | configuration.nix renders, nixos-install runs |
+| 8 | Wi-Fi: `wifi_scan` with `-netdev user` (no wifi) | graceful "no wireless interface" |
+| 9 | Manual partitioning profile | exact layout applied |
+| 10 | Small disk (4G) with GNOME | preflight refusal with min-size message |
+| 11 | Target = installer's own medium | refusal |
+| 12 | `LINGUA_UNSAFE=1` on bare metal | loud warning + install proceeds |
+| 13 | No network (QEMU `-net none`) | refusal before any disk write |
+| 14 | `lingua apply` replay of an exported profile | identical result |
+| 15 | Interrupt (cancel) mid-install | clean abort, no half-written fstab claims success |
+
+### Wi-Fi testing trick
+
+QEMU user networking has no Wi-Fi. To exercise the Wi-Fi path, attach a
+USB Wi-Fi adapter to a physical machine's VM (`-device usb-host,...`) or run
+the live ISO on a laptop inside KVM with a passthrough card. The scan/login
+code paths are covered by unit tests for parsing; the radio path is
+hardware-in-the-loop testing.
+
+### Verifying the install
+
+Inside the VM after a successful install:
+
+```sh
+ls /sys/firmware/efi          # UEFI boot? (present = yes)
+cat /etc/fstab                # UUID-based, ESP mounted umask=0077
+systemctl get-default         # graphical.target with a DE
+journalctl -b -p err          # boot errors
+nvidia-smi                    # when a driver was installed (vGPU passthrough)
+```
+
+From the host, inspect the qcow2 without booting:
+
+```sh
+qemu-nbd --connect=/dev/nbd0 testdisk.qcow2   # then examine partitions
+qemu-nbd --disconnect /dev/nbd0
+```
+
+## What "phase 1 stable" means
+
+All 15 matrix rows green on both BIOS and UEFI, `make check` green, exported
+profiles replayable, and no scenario where the installer claims success
+while leaving an unbootable disk. Until then: VMs only, `LINGUA_UNSAFE=1`
+required for bare metal.

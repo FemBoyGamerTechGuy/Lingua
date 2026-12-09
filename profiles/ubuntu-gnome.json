@@ -1,0 +1,56 @@
+{
+  "schema": "1",
+  "distro": "ubuntu",
+  "release": "resolute",
+  "arch": "x86_64",
+  "kernel": "distro",
+  "locale": {
+    "language": "en",
+    "locale": "en_US.UTF-8",
+    "timezone": "Europe/Paris",
+    "country": "FR",
+    "keymap": "us"
+  },
+  "account": {
+    "username": "alice",
+    "fullname": "Alice Example",
+    "password": "$6$REPLACE_ME$put-your-crypt-hash-here",
+    "setRootPassword": false,
+    "autologin": false
+  },
+  "storage": {
+    "mode": "guided",
+    "disk": "/dev/vda",
+    "luks": false,
+    "swapEnabled": true,
+    "swapMiB": 4096,
+    "partitions": []
+  },
+  "network": {
+    "wifiSsid": "",
+    "wifiHidden": false
+  },
+  "repos": {
+    "nonfree": true,
+    "extras": true,
+    "multilib": false,
+    "testing": false
+  },
+  "nvidia": {
+    "driver": "open",
+    "modeset": true,
+    "openReadonly": true
+  },
+  "desktop": {
+    "desktop": "gnome",
+    "displayManager": "gdm"
+  },
+  "boot": {
+    "bootloader": "grub",
+    "firmwareUpdates": true
+  },
+  "misc": {
+    "hostname": "lingua-box",
+    "ssh": false
+  }
+}

@@ -1,0 +1,17 @@
+# Lingua build artifacts
+/build/
+/obj/
+*.o
+*.a
+*.so
+/bin/
+/iso-root/
+/staging/
+*.iso
+# Editor / OS
+*.swp
+*~
+.DS_Store
+# Test artifacts
+/tests/out/
+*.tap
