@@ -7,49 +7,137 @@
 #   - ALL install engines bundled: debootstrap, pacstrap, dnf5, xbps-static,
 #     nix (static tarball), plus archlinux-keyring for pacstrap
 #   - timezone data (iso3166.tab + zone1970.tab) for the country map
+#   - optionally the GTK4 wizard (make gui-gtk first; --gtk to bundle it)
 #   - Limine bootloader binaries (v12.x)
 #
-# Requires root for the debootstrap chroot (run with sudo, or in a container
-# with the right caps). Network required — everything installs from mirrors.
+# Incremental by design:
+#   - build/live-root (the debootstrap'd userspace) is KEPT between runs —
+#     a second run skips debootstrap and re-packs in minutes.
+#   - build/cache/ keeps the downloaded engine tarballs (xbps, nix, limine)
+#     so re-runs work offline once populated.
+#   - --clean wipes both for a full from-scratch rebuild.
 #
-# Usage: sudo ./scripts/build-iso.sh [--kernel-dir DIR] [--out lingua.iso]
+# Every step checks its own result and the script STOPS on the first
+# failure with a clear error (no blanket `|| true`).
+#
+# Requires root for the debootstrap chroot. Network required for the first
+# run (everything installs from mirrors).
+#
+# Usage: sudo ./scripts/build-iso.sh [--kernel-dir DIR] [--out FILE.iso]
+#                                    [--clean] [--gtk] [--arch x86_64|aarch64]
 set -euo pipefail
 
 VERSION="7.3.8"
-OUT_ISO="$(pwd)/lingua-${VERSION}.iso"
-KERNEL_DIR="$(pwd)/build/linux-${VERSION}"
-ROOT="$(pwd)"
+OUT_ISO=""
+KERNEL_DIR=""
+ARCH="$(uname -m)"
+CLEAN=0
+BUNDLE_GTK=0
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "$ROOT"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --kernel-dir) KERNEL_DIR="$2"; shift 2 ;;
         --out)        OUT_ISO="$2"; shift 2 ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        --arch)       ARCH="$2"; shift 2 ;;
+        --clean)       CLEAN=1; shift ;;
+        --gtk)         BUNDLE_GTK=1; shift ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "unknown arg: $1" >&2; exit 1 ;;
     esac
 done
 
-if [[ $EUID -ne 0 ]]; then
-    echo "build-iso.sh needs root for debootstrap (try: sudo $0)" >&2
-    exit 1
-fi
+: "${OUT_ISO:=${ROOT}/lingua-${VERSION}-${ARCH}.iso}"
+: "${KERNEL_DIR:=${ROOT}/build/linux-${VERSION}}"
 
-[[ -f "$KERNEL_IMG" ]] || { echo "kernel not built at ${KERNEL_IMG}; run scripts/build-kernel.sh first" >&2; exit 1; }
-[[ -f "bin/lingua" && -f "bin/linguad" ]] || { echo "installer binaries missing; run make first" >&2; exit 1; }
-
-STAGE="$(pwd)/iso-root"
-WORK="$(pwd)/build/live-root"
+# ---------------------------------------------------------------- constants
+case "$ARCH" in
+    x86_64)   KERNEL_IMG="${KERNEL_DIR}/arch/x86/boot/bzImage"
+              DEB_ARCH="amd64"
+              XBPS_URL="https://repo-default.voidlinux.org/static/xbps-static-static-0.59.2_5.x86_64-musl.tar.xz"
+              NIX_URL_TPL="https://releases.nixos.org/nix/nix-%s/nix-%s-x86_64-linux.tar.xz"
+              ;;
+    aarch64)  KERNEL_IMG="${KERNEL_DIR}/arch/arm64/boot/Image"
+              DEB_ARCH="arm64"
+              XBPS_URL="https://repo-default.voidlinux.org/static/xbps-static-static-0.59.2_5.aarch64-musl.tar.xz"
+              NIX_URL_TPL="https://releases.nixos.org/nix/nix-%s/nix-%s-aarch64-linux.tar.xz"
+              ;;
+    *) echo "unsupported arch: ${ARCH} (x86_64 or aarch64)" >&2; exit 1 ;;
+esac
 LIMINE_VER="12.11.3"
 LIMINE_URL="https://github.com/limine-bootloader/limine/releases/download/v${LIMINE_VER}/limine-${LIMINE_VER}.tar.gz"
+NIX_VER="2.36.0"
+
+STAGE="${ROOT}/iso-root"
+WORK="${ROOT}/build/live-root"
+CACHE="${ROOT}/build/cache"
+
+die() { echo; echo "!!! build-iso.sh: FAILED: $*" >&2; \
+        echo "    fix the problem above and re-run (incremental: it skips what is done)" >&2; \
+        exit 1; }
+
+# ---------------------------------------------------------------- preflight
+# check every host tool the script needs, BEFORE deleting anything
+preflight() {
+    local missing=0
+    local tool
+    local -a tools=(debootstrap xorriso mksquashfs curl mkinitramfs tar install)
+    for tool in "${tools[@]}"; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "PREFLIGHT: missing host tool: ${tool}" >&2
+            missing=1
+        fi
+    done
+    if [[ $missing -eq 1 ]]; then
+        echo "PREFLIGHT: install the missing tools, e.g. on Debian/Ubuntu:" >&2
+        echo "  apt-get install debootstrap xorriso squashfs-tools curl initramfs-tools" >&2
+        return 1
+    fi
+    echo "PREFLIGHT: host tools OK (debootstrap, xorriso, mksquashfs, curl, mkinitramfs)"
+    return 0
+}
+
+preflight || exit 1
+
+[[ $EUID -ne 0 ]] && { echo "build-iso.sh needs root for debootstrap (try: sudo $0)" >&2; exit 1; }
+
+[[ -f "$KERNEL_IMG" ]] || die "kernel not built at ${KERNEL_IMG}; run scripts/build-kernel.sh first"
+[[ -f "bin/lingua" && -f "bin/linguad" ]] || die "installer binaries missing; run make first"
+[[ -f "bin/lingua-gui" ]] || die "X11 GUI missing; run make (bin/lingua-gui)"
+if [[ $BUNDLE_GTK -eq 1 && ! -f "bin/lingua-gui-gtk" ]]; then
+    die "--gtk requested but bin/lingua-gui-gtk missing; run 'make gui-gtk' (needs libgtk-4-dev)"
+fi
+
+# module tree must match the kernel we ship
+[[ -d "${KERNEL_DIR}" ]] || die "kernel source dir missing: ${KERNEL_DIR}"
+MODULES_DIR="${KERNEL_DIR}/modules"
+[[ -d "$MODULES_DIR" ]] || die "kernel modules not installed at ${MODULES_DIR}; run scripts/build-kernel.sh fully"
+
+# ---------------------------------------------------------------- --clean
+if [[ $CLEAN -eq 1 ]]; then
+    echo "=== --clean: wiping staging tree, live userspace and cache ==="
+    rm -rf "$STAGE" "$WORK" "$CACHE"
+fi
+
+mkdir -p "$STAGE" "$CACHE"
 
 echo "=== 1/7 preparing staging tree ==="
-rm -rf "$STAGE" "$WORK"
 mkdir -p "$STAGE/boot" "$STAGE/EFI/BOOT" "$STAGE/usr/bin" "$STAGE/usr/sbin" \
-         "$STAGE/usr/local/bin" "$STAGE/usr/share/lingua" "$STAGE/lingua-profiles"
+         "$STAGE/usr/local/bin" "$STAGE/usr/share/lingua" "$STAGE/lingua-profiles" \
+         "$STAGE/run"
 chmod 0755 "$STAGE"
+# the live marker read by sys_is_live_iso() (run/ exists — created above)
+[[ -f "${STAGE}/run/lingua-live" ]] || touch "${STAGE}/run/lingua-live"
 
 echo "=== 2/7 building live userspace (debootstrap trixie, network) ==="
+# WORK is KEPT between runs; debootstrap only runs when it is absent.
+# Use --clean for a full rebuild.
 if [[ ! -d "${WORK}/etc" ]]; then
+    [[ -d "$WORK" ]] && rm -rf "$WORK"    # half-finished previous run
+    mkdir -p "$(dirname "$WORK")"
     debootstrap --variant=minbase \
         --include=systemd,systemd-sysv,locales,udev \
         --include=iproute2,iw,wpa_supplicant,dhcpcd,curl,ca-certificates \
@@ -57,39 +145,64 @@ if [[ ! -d "${WORK}/etc" ]]; then
         --include=util-linux,mount,blkid,kmod,nano,less,procps,iputils-ping \
         --include=debootstrap,arch-install-scripts,xorriso,squashfs-tools \
         --include=xserver-xorg,xinit,x11-xserver-utils,libxft2,fontconfig \
-        --include=fonts-dejavu,sudo,passwd \
+        --include=fonts-dejavu,sudo,passwd,initramfs-tools \
         --arch="$DEB_ARCH" \
-        trixie "$WORK" http://deb.debian.org/debian
+        trixie "$WORK" http://deb.debian.org/debian \
+        || die "debootstrap of the live userspace failed (network? mirror?)"
+else
+    echo "(live userspace present: ${WORK}/etc — kept from the previous run)"
 fi
-echo "(live userspace present: ${WORK}/etc)"
 
-echo "=== 3/7 bundling install engines ==="
-# xbps-static (Void)
+echo "=== 3/7 bundling install engines (persistent cache: ${CACHE}) ==="
+fetch() {
+    # fetch URL OUTFILE — cached in build/cache/, re-used across runs
+    local url="$1" out="$2" base
+    base="$(basename "$url")"
+    if [[ -s "${CACHE}/${base}" ]]; then
+        echo "(cached: ${CACHE}/${base})"
+        cp -f "${CACHE}/${base}" "$out"
+    else
+        curl -fL --retry 3 -o "$out" "$url" || die "download failed: ${url}"
+        cp -f "$out" "${CACHE}/${base}" || die "cannot write cache ${CACHE}/${base}"
+    fi
+}
+
+# xbps-static (Void) — the check looks at the STAGED BINARY, which
+# survives runs (the stage tree is never wiped wholesale; --clean does)
 if [[ ! -x "${STAGE}/usr/local/bin/xbps-install.static" ]]; then
-    curl -fL -o /tmp/xbps.tar.xz "$XBPS_URL"
+    fetch "$XBPS_URL" /tmp/xbps.tar.xz
     rm -rf /tmp/xbps && mkdir -p /tmp/xbps
-    tar -xf /tmp/xbps.tar.xz -C /tmp/xbps
-    find /tmp/xbps -name 'xbps-*static' -type f -exec install -m755 {} "${STAGE}/usr/local/bin/" \; || true
+    tar -xf /tmp/xbps.tar.xz -C /tmp/xbps || die "xbps-static tarball unpack failed"
+    find /tmp/xbps -name 'xbps-*static' -type f -exec install -m755 {} "${STAGE}/usr/local/bin/" \;
+    [[ -x "${STAGE}/usr/local/bin/xbps-install.static" ]] \
+        || die "xbps-install.static not staged (upstream tarball layout changed?)"
 fi
 
-# nix static (NixOS installer)
-if [[ ! -x "${STAGE}/usr/local/bin/nix" ]]; then
-    NIX_VER="2.36.0"
+# nix static (NixOS installer) — same persistent staging check
+if [[ ! -x "${STAGE}/usr/local/nix/bin/nix" && ! -x "${STAGE}/usr/local/bin/nix" ]]; then
     NURL=$(printf "$NIX_URL_TPL" "$NIX_VER" "$NIX_VER")
-    curl -fL -o /tmp/nix.tar.xz "$NURL"
-    tar -xf /tmp/nix.tar.xz -C /tmp
+    fetch "$NURL" /tmp/nix.tar.xz
+    rm -rf /tmp/nix && mkdir -p /tmp/nix
+    tar -xf /tmp/nix.tar.xz -C /tmp/nix || die "nix tarball unpack failed"
     mkdir -p "${STAGE}/usr/local/nix"
-    cp -rv /tmp/nix-${NIX_VER}*/store/* "${STAGE}/usr/local/nix/" 2>/dev/null || true
+    NIX_STORE=$(find /tmp/nix -maxdepth 3 -type d -name store | head -1)
+    [[ -n "$NIX_STORE" ]] || die "nix store directory not found in the tarball (layout changed?)"
+    cp -a "${NIX_STORE}/." "${STAGE}/usr/local/nix/" \
+        || die "copying the nix store into the stage tree failed"
 fi
 
 echo "=== 4/7 installing Lingua binaries + data ==="
 install -m755 bin/lingua            "${STAGE}/usr/bin/lingua"
-install -m755 bin/linguad            "${STAGE}/usr/sbin/linguad"
-install -m755 bin/lingua-gui-demo    "${STAGE}/usr/bin/lingua-gui-demo"
-install -m755 bin/lingua-gui         "${STAGE}/usr/bin/lingua-gui"
+install -m755 bin/linguad           "${STAGE}/usr/sbin/linguad"
+install -m755 bin/lingua-gui-demo   "${STAGE}/usr/bin/lingua-gui-demo"
+install -m755 bin/lingua-gui        "${STAGE}/usr/bin/lingua-gui"
+if [[ $BUNDLE_GTK -eq 1 ]]; then
+    install -m755 bin/lingua-gui-gtk "${STAGE}/usr/bin/lingua-gui-gtk"
+fi
 install -Dm755 scripts/iso/lingua-desktop         "${STAGE}/usr/bin/lingua-desktop"
 install -Dm755 scripts/iso/lingua-desktop-session "${STAGE}/usr/bin/lingua-desktop-session"
-install -m644 profiles/*.json          "${STAGE}/lingua-profiles/"
+install -m644 profiles/*.json          "${STAGE}/lingua-profiles/" \
+    || die "no profiles found in profiles/"
 
 # timezone data for the country map
 for f in iso3166.tab zone1970.tab; do
@@ -97,34 +210,58 @@ for f in iso3166.tab zone1970.tab; do
         install -m644 "${WORK}/usr/share/zoneinfo/${f}" "${STAGE}/usr/share/lingua/${f}"
     elif [[ -f "/usr/share/zoneinfo/${f}" ]]; then
         install -m644 "/usr/share/zoneinfo/${f}" "${STAGE}/usr/share/lingua/${f}"
+    else
+        die "timezone table ${f} missing (neither live-root nor host has zoneinfo)"
     fi
 done
 
-# the live marker read by sys_is_live_iso()
-touch "${STAGE}/run/lingua-live" 2>/dev/null || true
-mkdir -p "${STAGE}/run"
+echo "=== 5/7 kernel + initramfs + Limine ==="
+install -m644 "$KERNEL_IMG" "${STAGE}/boot/vmlinuz-${VERSION}" \
+    || die "cannot install the kernel image from ${KERNEL_IMG}"
 
-echo "=== 5/7 kernel + Limine ==="
-install -m644 "$KERNEL_IMG" "${STAGE}/boot/vmlinuz-${VERSION}"
-# initramfs: keep it minimal — the kernel config builds almost everything in.
-if command -v mkinitramfs >/dev/null; then
-    mkinitramfs -o "${STAGE}/boot/initramfs-${VERSION}.img" 2>/dev/null || true
+# initramfs built for the kernel version we SHIP (7.3.8) with ITS OWN
+# modules — never the host kernel. initramfs-tools runs inside the live
+# chroot so the userspace matches; MODULES_DIR comes from build-kernel.sh
+# (make modules_install INSTALL_MOD_PATH=.../modules).
+if [[ -x "${WORK}/usr/bin/mkinitramfs" ]]; then
+    mountpoint -q "${WORK}/proc" || mount -t proc none "${WORK}/proc" \
+        || die "cannot mount proc in the live chroot"
+    mkdir -p "${WORK}/lib/modules/${VERSION}"
+    mountpoint -q "${WORK}/lib/modules/${VERSION}" \
+        || mount --bind "$MODULES_DIR" "${WORK}/lib/modules/${VERSION}" \
+        || die "cannot bind-mount ${MODULES_DIR} into the chroot"
+    # the ${VERSION} argument pins the kernel version explicitly
+    chroot "$WORK" /usr/bin/mkinitramfs -o "/boot/initramfs-${VERSION}.img" "${VERSION}" \
+        || die "mkinitramfs for kernel ${VERSION} failed inside the live chroot"
+    umount "${WORK}/lib/modules/${VERSION}" || true
+    umount "${WORK}/proc" 2>/dev/null || true
+    mv "${WORK}/boot/initramfs-${VERSION}.img" "${STAGE}/boot/initramfs-${VERSION}.img" \
+        || die "initramfs was not created at ${WORK}/boot/initramfs-${VERSION}.img"
+    [[ -s "${STAGE}/boot/initramfs-${VERSION}.img" ]] \
+        || die "initramfs file is empty — mkinitramfs did not really succeed"
+else
+    die "mkinitramfs not found in the live userspace (${WORK}/usr/bin/mkinitramfs);
+     the debootstrap include list has initramfs-tools — if this fails, the
+     live-root predates that (re-run with --clean)"
 fi
-[[ -f "${STAGE}/boot/initramfs-${VERSION}.img" ]] || {
-    echo "!!! no initramfs tool — relying on all-built-in kernel config" >&2;
-}
 
 mkdir -p "${STAGE}/usr/share/limine"
 if [[ ! -f "${STAGE}/usr/share/limine/limine-bios.sys" ]]; then
-    curl -fL -o /tmp/limine.tar.gz "$LIMINE_URL"
-    tar -xf /tmp/limine.tar.gz -C /tmp
-    cp -v /tmp/limine-${LIMINE_VER}/limine-bios.sys \
-          /tmp/limine-${LIMINE_VER}/limine-bios-cd.bin \
-          /tmp/limine-${LIMINE_VER}/limine-uefi-cd.bin \
-          "${STAGE}/usr/share/limine/"
-    cp -v /tmp/limine-${LIMINE_VER}/BOOTX64.EFI "${STAGE}/EFI/BOOT/" 2>/dev/null || true
-    cp -v /tmp/limine-${LIMINE_VER}/BOOTAA64.EFI "${STAGE}/EFI/BOOT/" 2>/dev/null || true
-    cp -v /tmp/limine-${LIMINE_VER}/BOOTIA32.EFI "${STAGE}/EFI/BOOT/" 2>/dev/null || true
+    fetch "$LIMINE_URL" /tmp/limine.tar.gz
+    rm -rf /tmp/limine-x && mkdir -p /tmp/limine-x
+    tar -xf /tmp/limine.tar.gz -C /tmp/limine-x || die "limine tarball unpack failed"
+    LDIR="/tmp/limine-x/limine-${LIMINE_VER}"
+    [[ -f "${LDIR}/limine-bios.sys" ]] || die "limine-bios.sys missing in the tarball (layout changed?)"
+    cp -v "${LDIR}/limine-bios.sys" \
+          "${LDIR}/limine-bios-cd.bin" \
+          "${LDIR}/limine-uefi-cd.bin" \
+          "${STAGE}/usr/share/limine/" || die "copying limine binaries failed"
+    # per-arch EFI loaders; not all exist in every release
+    for efi in BOOTX64.EFI BOOTAA64.EFI BOOTIA32.EFI; do
+        if [[ -f "${LDIR}/${efi}" ]]; then
+            cp -v "${LDIR}/${efi}" "${STAGE}/EFI/BOOT/"
+        fi
+    done
 fi
 # Limine must find limine-bios.sys + limine.conf at the ISO root or /boot
 cp -v "${STAGE}/usr/share/limine/limine-bios.sys" "${STAGE}/boot/limine-bios.sys"
@@ -157,24 +294,21 @@ EOF
 cp -v "${STAGE}/boot/limine.conf" "${STAGE}/limine.conf"
 
 echo "=== 6/7 packing live userspace (squashfs) ==="
-# The live userspace is squashed into the stage tree; the initramfs mounts
-# it at boot (live-boot style). Phase 1 keeps the ISO self-contained.
-if command -v mksquashfs >/dev/null; then
-    mkdir -p "${STAGE}/live"
-    mksquashfs "$WORK" "${STAGE}/live/squashfs.img" \
-        -e proc -e sys -e dev -e run -noappend || true
-fi
+mkdir -p "${STAGE}/live"
+mksquashfs "$WORK" "${STAGE}/live/squashfs.img" \
+    -e proc -e sys -e dev -e run -noappend \
+    || die "mksquashfs of the live userspace failed"
+[[ -s "${STAGE}/live/squashfs.img" ]] || die "squashfs image is empty"
 
 echo "=== 7/7 xorriso (hybrid BIOS+UEFI ISO with Limine) ==="
-# From Limine USAGE.md (v12): xorriso -as mkisofs with both cd binaries,
-# then limine bios-install on the final image.
 if [[ "$ARCH" == "aarch64" ]]; then
     # aarch64: UEFI-only ISO (no BIOS world on arm); EFI boot via limine-uefi-cd
     xorriso -as mkisofs -R -r -J \
         --efi-boot usr/share/limine/limine-uefi-cd.bin \
         -efi-boot-part --efi-boot-image --protective-msdos-label \
         -volid "LINGUA" \
-        "$STAGE" -o "$OUT_ISO"
+        "$STAGE" -o "$OUT_ISO" \
+        || die "xorriso failed to create the aarch64 ISO"
 else
     xorriso -as mkisofs -R -r -J \
         -b usr/share/limine/limine-bios-cd.bin \
@@ -183,15 +317,22 @@ else
         --efi-boot usr/share/limine/limine-uefi-cd.bin \
         -efi-boot-part --efi-boot-image --protective-msdos-label \
         -volid "LINGUA" \
-        "$STAGE" -o "$OUT_ISO"
+        "$STAGE" -o "$OUT_ISO" \
+        || die "xorriso failed to create the hybrid ISO"
 
-    # BIOS stage 1/2 embedding
-    if [[ -f "/tmp/limine-${LIMINE_VER}/limine-host-x86_64" ]]; then
-        /tmp/limine-${LIMINE_VER}/limine-host-x86_64 bios-install "$OUT_ISO"
+    # BIOS stage 1/2 embedding — required for BIOS boot, not optional.
+    # The host tool unpacks with the tarball; system limine works too.
+    if [[ -x "/tmp/limine-x/limine-${LIMINE_VER}/limine-host-x86_64" ]]; then
+        "/tmp/limine-x/limine-${LIMINE_VER}/limine-host-x86_64" bios-install "$OUT_ISO" \
+            || die "limine bios-install failed (BIOS boot would not work)"
     elif command -v limine >/dev/null 2>&1; then
-        limine bios-install "$OUT_ISO"
+        limine bios-install "$OUT_ISO" \
+            || die "limine bios-install failed (BIOS boot would not work)"
     else
-        echo "NOTE: run 'limine bios-install ${OUT_ISO}' manually (limine-host tool)" >&2
+        die "no limine bios-install tool found (limine-host-x86_64 from the
+     tarball or system limine); the ISO would not boot on BIOS. Build the
+     host tool from the unpacked tarball or install the limine package,
+     then re-run (incremental)"
     fi
 fi
 
@@ -199,5 +340,9 @@ echo
 echo "=== DONE ==="
 ls -la "$OUT_ISO"
 echo
-echo "Boot it:    ./scripts/run-qemu.sh --iso ${OUT_ISO}$([[ "$ARCH" == aarch64 ]] && echo ' --arch aarch64 --uefi')"
+if [[ "$ARCH" == "aarch64" ]]; then
+    echo "Boot it:    ./scripts/run-qemu.sh --iso ${OUT_ISO} --arch aarch64 --uefi"
+else
+    echo "Boot it:    ./scripts/run-qemu.sh --iso ${OUT_ISO}"
+fi
 echo "USB write:  dd if=${OUT_ISO} of=/dev/sdX bs=4M conv=fsync"
