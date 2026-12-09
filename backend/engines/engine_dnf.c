@@ -53,6 +53,9 @@ bool engine_dnf_install(const LinguaProfile *p, const Disk *disk, char **err)
     argv_add(&a, "kernel-modules");
     argv_add(&a, "linux-firmware");
     if (p->ssh_enabled) argv_add(&a, "openssh-server");
+    if (p->encrypt) argv_add(&a, "cryptsetup");
+    if (p->use_lvm) argv_add(&a, "lvm2");
+    if (p->btrfs_subvols) argv_add(&a, "btrfs-progs");
     argv_add(&a, "btrfs-progs");
     argv_add(&a, "dosfstools");
     char *out = NULL;

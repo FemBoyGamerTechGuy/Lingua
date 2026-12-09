@@ -606,13 +606,17 @@ static void test_storage_stack(void)
         free(text);
     }
 
-    /* 8. crypttab generated only for LUKS */
+    /* 8. crypttab generated only for LUKS (needs the plan for the syspart) */
     {
         LinguaProfile p;
         profile_defaults(&p, "debian");
         char *ct = disks_gen_crypttab(&p);
         CHECK(ct == NULL, "no crypttab without encryption");
         p.encrypt = true;
+        snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+        Disk d = { .path = "/dev/vda", .size_bytes = 40ULL * 1024 * 1024 * 1024 };
+        char *perr = NULL;
+        CHECK(disks_plan_guided(&d, true, &p, &perr), "plan for crypttab (%s)", perr ? perr : "?");
         ct = disks_gen_crypttab(&p);
         CHECK(ct != NULL && strstr(ct, "lingua-crypt"), "crypttab names the container");
         free(ct);

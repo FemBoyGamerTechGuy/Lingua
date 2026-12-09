@@ -43,6 +43,9 @@ bool engine_xbps_install(const LinguaProfile *p, const Disk *disk, char **err)
         argv_add(&a, "https://repo-default.voidlinux.org/current");
     argv_add(&a, "base-system");
     if (p->ssh_enabled) argv_add(&a, "openssh");
+    if (p->encrypt) argv_add(&a, "cryptsetup");
+    if (p->use_lvm) argv_add(&a, "lvm2");
+    if (p->btrfs_subvols) argv_add(&a, "btrfs-progs");
     char *out = NULL;
     int rc = run_argv(a.v, &out);
     argv_free(&a);

@@ -153,6 +153,18 @@ char *nix_render_config(const LinguaProfile *p)
            "  services.openssh.enable = %s;\n",
            cfg, p->hostname, p->ssh_enabled ? "true" : "false");
 
+    /* storage stack (phase 3) */
+    if (p->btrfs_subvols)
+        APPEND("%s  boot.supportedFilesystems = [ \"btrfs\" ];\n", cfg);
+    if (p->use_lvm)
+        APPEND("%s  services.lvmd.enable = true;\n", cfg);
+    if (p->encrypt)
+        APPEND("%s  boot.initrd.luks.devices.lingua-crypt = {\n"
+               "    device = \"/dev/disk/by-uuid/%s\";\n"
+               "    preLVM = true;\n"
+               "  };\n",
+               cfg, "${filled-by-lingua-at-first-boot}");
+
     APPEND("%s}\n", cfg);
     #undef APPEND
     return cfg;

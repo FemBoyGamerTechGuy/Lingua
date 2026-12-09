@@ -53,6 +53,10 @@ bool engine_pacstrap_install(const LinguaProfile *p, const Disk *disk, char **er
         a.v[4] = xstrdup("linux-lts");   /* replaces "linux" */
     }
     if (p->ssh_enabled) argv_add(&a, "openssh");
+    /* storage stack packages (phase 3) */
+    if (p->encrypt) argv_add(&a, "cryptsetup");
+    if (p->use_lvm) argv_add(&a, "lvm2");
+    if (p->btrfs_subvols) argv_add(&a, "btrfs-progs");
     char *out = NULL;
     int rc = run_argv(a.v, &out);
     argv_free(&a);
@@ -105,7 +109,43 @@ bool engine_pacstrap_install(const LinguaProfile *p, const Disk *disk, char **er
     chroot_run(LINGUA_TARGET, nm.v, NULL);
     argv_free(&nm);
 
-    /* mkinitcpio was configured by pacstrap; regenerate in case of NVIDIA */
+    /* mkinitcpio HOOKS for the storage stack (LUKS/LVM/btrfs), then
+     * regenerate all presets */
+    if (p->encrypt || p->use_lvm || p->btrfs_subvols) {
+        char hooks[256];
+        snprintf(hooks, sizeof hooks, "HOOKS=(base udev autodetect microcode modconf kms %s%s%skeyboard keymap consolefont block filesystems fsck)",
+                 p->encrypt ? "encrypt " : "",
+                 p->use_lvm ? "lvm2 " : "",
+                 p->btrfs_subvols ? "btrfs " : "");
+        char *path = xasprintf("%s/etc/mkinitcpio.conf", LINGUA_TARGET);
+        char *cur = read_file_all(path, NULL);
+        if (cur) {
+            /* replace the HOOKS=(...) line */
+            char *nl = strstr(cur, "HOOKS=");
+            if (nl) {
+                char *end = strchr(nl, '\n');
+                size_t prefix = (size_t)(nl - cur);
+                char *fixed = xmalloc(prefix + strlen(hooks) +
+                                      (end ? strlen(end) : 2) + 2);
+                memcpy(fixed, cur, prefix);
+                memcpy(fixed + prefix, hooks, strlen(hooks));
+                if (end) strcpy(fixed + prefix + strlen(hooks), end);
+                else { fixed[prefix + strlen(hooks)] = '\n'; fixed[prefix + strlen(hooks) + 1] = '\0'; }
+                write_file_atomic(path, fixed, strlen(fixed));
+                free(fixed);
+            } else {
+                char *fixed = xasprintf("%s\n%s\n", cur, hooks);
+                write_file_atomic(path, fixed, strlen(fixed));
+                free(fixed);
+            }
+            free(cur);
+        } else {
+            write_file_atomic(path, hooks, strlen(hooks));
+        }
+        free(path);
+        LOG_STEP("mkinitcpio HOOKS updated (encrypt=%d lvm=%d btrfs=%d)",
+                 p->encrypt, p->use_lvm, p->btrfs_subvols);
+    }
     Argv mk;
     argv_init(&mk, "mkinitcpio", "-P", NULL);
     chroot_run(LINGUA_TARGET, mk.v, NULL);

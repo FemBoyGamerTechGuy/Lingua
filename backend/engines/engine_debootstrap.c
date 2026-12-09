@@ -104,6 +104,8 @@ bool engine_debootstrap_install(const LinguaProfile *p, const Disk *disk, char *
     if (p->ssh_enabled) argv_add(&ucode, "openssh-server");
     argv_add(&ucode, "cryptsetup");
     argv_add(&ucode, "btrfs-progs");
+    if (p->encrypt) argv_add(&ucode, "cryptsetup-initramfs");
+    if (p->use_lvm) argv_add(&ucode, "lvm2");
     argv_add(&ucode, "dosfstools");
     argv_add(&ucode, "efibootmgr");
     argv_add(&ucode, "grub2-common");
