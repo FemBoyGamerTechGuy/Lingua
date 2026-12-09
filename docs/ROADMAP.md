@@ -94,15 +94,20 @@ Decision (2026-12-09): **GTK4**. Checked FDK (Faded-Dream-Project/FDK):
 its README says "Status: Phase 1 (foundations)" — not stable/finished,
 no releases. Per the decision rule, phase 5 therefore uses GTK4.
 
-* [ ] Split wizard logic/state from the toolkit so a later FDK (or other)
+* [x] Split wizard logic/state from the toolkit so a later FDK (or other)
       port is mechanical: `gui/wizard-core.c` (pages as data + validation,
-      no toolkit types), thin GTK4 presentation layer.
-* [ ] GTK4/libadwaita wizard with page-for-page parity with the X11 GUI
-      (all 12 pages incl. the map).
-* [ ] Keep the old X11 GUI working until parity is proven (smoke test
-      green on both), then remove it.
+      no toolkit types), thin GTK4 presentation layer — done, 12 unit tests.
+* [~] GTK4 wizard with page-for-page parity with the X11 GUI (all 12
+      pages incl. the country list): built (make gui-gtk), smoke-captured
+      12/12 non-blank, unique-verified for 9-10 of 12 (the last three
+      captures show stale frames under cairo-on-Xvfb — paint-sync
+      artifact, fix queued). Human interactivity + real-renderer check
+      pending.
+* [x] Keep the old X11 GUI working until parity is proven — X11 GUI is
+      still the default; both smokes green.
 * [ ] Check the ISO still builds and boots with GTK4; report the size
-      increase in docs/PHASE2-GUI.md (or its successor doc).
+      increase — preliminary numbers in docs/PHASE5-GTK.md (~190 MB
+      library closure); real ISO build needs the root build host.
 
 Later (unscheduled):
 
