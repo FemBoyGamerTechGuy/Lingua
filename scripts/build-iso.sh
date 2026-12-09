@@ -79,12 +79,75 @@ die() { echo; echo "!!! build-iso.sh: FAILED: $*" >&2; \
         echo "    fix the problem above and re-run (incremental: it skips what is done)" >&2; \
         exit 1; }
 
+# ------------------------------------------------------------ mount safety
+# Anything the script mounts inside $WORK is pushed onto CHROOT_MOUNTS.
+# The EXIT/INT/TERM traps unmount it in REVERSE order (last mounted =
+# first unmounted) and then sweep for strays (e.g. mounts a failed
+# debootstrap left behind) deepest-path-first, failing LOUDLY on any
+# umount error — never a silent `|| true`.
+CHROOT_MOUNTS=()
+
+push_mount() { CHROOT_MOUNTS+=("$1"); }
+
+mounts_under() {   # everything still mounted under $1, deepest path first
+    local dir="${1:-}"
+    [[ -n "$dir" ]] || return 0   # empty arg must never match "/" (all mounts)
+    # findmnt lists bind targets more than once -> sort -u dedupes
+    findmnt -rn -o TARGET 2>/dev/null \
+        | grep -F "${dir}/" \
+        | sort -u \
+        | awk '{ print length($0), $0 }' | sort -rn | cut -d' ' -f2-
+}
+
+cleanup_mounts() {
+    local i m failed=0
+    # 1) our own stack, reverse mount order
+    for (( i=${#CHROOT_MOUNTS[@]}-1; i>=0; i-- )); do
+        m="${CHROOT_MOUNTS[i]}"
+        if mountpoint -q "$m" 2>/dev/null; then
+            umount "$m" \
+                || { echo "!!! umount ${m} FAILED — something is still using it (chroot process, cwd)?" >&2; failed=1; }
+        fi
+    done
+    CHROOT_MOUNTS=()
+    # 2) sweep: anything else left under WORK or STAGE (debootstrap leftovers)
+    for m in $(mounts_under "$WORK") $(mounts_under "$STAGE"); do
+        umount "$m" \
+            || { echo "!!! umount ${m} FAILED (leftover mount)" >&2; failed=1; }
+    done
+    if [[ $failed -eq 1 ]]; then
+        echo "!!! build-iso.sh: MOUNT CLEANUP FAILED — unmount these manually, in reverse (deepest last):" >&2
+        mounts_under "$WORK" >&2
+        mounts_under "$STAGE" >&2
+        return 1
+    fi
+    return 0
+}
+
+assert_unmounted() {   # refuse to delete $1 while anything is mounted under it
+    local dir="$1" what="$2" m
+    m="$(mounts_under "$dir")"
+    if [[ -n "$m" ]]; then
+        die "refusing to delete ${what} (${dir}) — mounts are still attached:
+${m}
+     unmount them first (deepest path last), or re-run after fixing why
+     a previous run left them behind"
+    fi
+}
+
+# EXIT runs cleanup and keeps the exit status (or forces 1 if cleanup failed);
+# INT/TERM route through exit so the EXIT trap still fires.
+trap 'rc=$?; if ! cleanup_mounts; then exit 1; fi; exit $rc' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # ---------------------------------------------------------------- preflight
 # check every host tool the script needs, BEFORE deleting anything
 preflight() {
     local missing=0
     local tool
-    local -a tools=(debootstrap xorriso mksquashfs curl mkinitramfs tar install)
+    local -a tools=(debootstrap xorriso mksquashfs curl mkinitramfs tar install
+                    findmnt mount umount mountpoint)
     for tool in "${tools[@]}"; do
         if ! command -v "$tool" >/dev/null 2>&1; then
             echo "PREFLIGHT: missing host tool: ${tool}" >&2
@@ -96,13 +159,13 @@ preflight() {
         echo "  apt-get install debootstrap xorriso squashfs-tools curl initramfs-tools" >&2
         return 1
     fi
-    echo "PREFLIGHT: host tools OK (debootstrap, xorriso, mksquashfs, curl, mkinitramfs)"
+    echo "PREFLIGHT: host tools OK (debootstrap, xorriso, mksquashfs, curl, mkinitramfs, findmnt/mount/umount)"
     return 0
 }
 
 preflight || exit 1
 
-[[ $EUID -ne 0 ]] && { echo "build-iso.sh needs root for debootstrap (try: sudo $0)" >&2; exit 1; }
+[[ $EUID -ne 0 ]] && { echo "build-iso.sh needs root for debootstrap (try: sudo $0 or doas $0)" >&2; exit 1; }
 
 [[ -f "$KERNEL_IMG" ]] || die "kernel not built at ${KERNEL_IMG}; run scripts/build-kernel.sh first"
 [[ -f "bin/lingua" && -f "bin/linguad" ]] || die "installer binaries missing; run make first"
@@ -119,7 +182,9 @@ MODULES_DIR="${KERNEL_DIR}/modules"
 # ---------------------------------------------------------------- --clean
 if [[ $CLEAN -eq 1 ]]; then
     echo "=== --clean: wiping staging tree, live userspace and cache ==="
-    rm -rf "$STAGE" "$WORK" "$CACHE"
+    assert_unmounted "$STAGE" "staging tree"
+    assert_unmounted "$WORK"  "live userspace"
+    rm -rf --one-file-system "$STAGE" "$WORK" "$CACHE"
 fi
 
 mkdir -p "$STAGE" "$CACHE"
@@ -136,7 +201,12 @@ echo "=== 2/7 building live userspace (debootstrap trixie, network) ==="
 # WORK is KEPT between runs; debootstrap only runs when it is absent.
 # Use --clean for a full rebuild.
 if [[ ! -d "${WORK}/etc" ]]; then
-    [[ -d "$WORK" ]] && rm -rf "$WORK"    # half-finished previous run
+    if [[ -d "$WORK" ]]; then
+        # half-finished previous run: nothing can legitimately be mounted
+        # under it (the EXIT trap unmounts), but check before deleting
+        assert_unmounted "$WORK" "half-finished live userspace"
+        rm -rf --one-file-system "$WORK"
+    fi
     mkdir -p "$(dirname "$WORK")"
     debootstrap --variant=minbase \
         --include=systemd,systemd-sysv,locales,udev \
@@ -224,17 +294,23 @@ install -m644 "$KERNEL_IMG" "${STAGE}/boot/vmlinuz-${VERSION}" \
 # chroot so the userspace matches; MODULES_DIR comes from build-kernel.sh
 # (make modules_install INSTALL_MOD_PATH=.../modules).
 if [[ -x "${WORK}/usr/bin/mkinitramfs" ]]; then
-    mountpoint -q "${WORK}/proc" || mount -t proc none "${WORK}/proc" \
-        || die "cannot mount proc in the live chroot"
+    mountpoint -q "${WORK}/proc" || {
+        mount -t proc none "${WORK}/proc" \
+            || die "cannot mount proc in the live chroot"
+        push_mount "${WORK}/proc"
+    }
     mkdir -p "${WORK}/lib/modules/${VERSION}"
-    mountpoint -q "${WORK}/lib/modules/${VERSION}" \
-        || mount --bind "$MODULES_DIR" "${WORK}/lib/modules/${VERSION}" \
-        || die "cannot bind-mount ${MODULES_DIR} into the chroot"
+    mountpoint -q "${WORK}/lib/modules/${VERSION}" || {
+        mount --bind "$MODULES_DIR" "${WORK}/lib/modules/${VERSION}" \
+            || die "cannot bind-mount ${MODULES_DIR} into the chroot"
+        push_mount "${WORK}/lib/modules/${VERSION}"
+    }
     # the ${VERSION} argument pins the kernel version explicitly
     chroot "$WORK" /usr/bin/mkinitramfs -o "/boot/initramfs-${VERSION}.img" "${VERSION}" \
         || die "mkinitramfs for kernel ${VERSION} failed inside the live chroot"
-    umount "${WORK}/lib/modules/${VERSION}" || true
-    umount "${WORK}/proc" 2>/dev/null || true
+    # cleanup_mounts unmounts in reverse mount order and fails loudly
+    cleanup_mounts \
+        || die "could not unmount the chroot mounts (see messages above)"
     mv "${WORK}/boot/initramfs-${VERSION}.img" "${STAGE}/boot/initramfs-${VERSION}.img" \
         || die "initramfs was not created at ${WORK}/boot/initramfs-${VERSION}.img"
     [[ -s "${STAGE}/boot/initramfs-${VERSION}.img" ]] \

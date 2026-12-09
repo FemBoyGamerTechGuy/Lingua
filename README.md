@@ -115,6 +115,7 @@ DISPLAY=:99 SHOTS=shots-gtk scripts/gtk-smoke.sh   # GTK4 wizard: 12 pages
 ```sh
 ./scripts/build-kernel.sh                  # downloads + builds linux 7.3.8
 sudo ./scripts/build-iso.sh                # hybrid BIOS+UEFI ISO (Limine)
+                                           # (doas works the same)
 sudo ./scripts/build-iso.sh --gtk          # + GTK4 wizard on the image
 sudo ./scripts/build-iso.sh --clean        # full rebuild (wipes live-root)
 ```

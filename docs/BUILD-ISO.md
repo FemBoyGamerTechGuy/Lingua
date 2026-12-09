@@ -7,7 +7,9 @@ One-time setup, then two commands.
 * Linux with root (or a container) for the debootstrap chroot
 * `gcc make libcrypt-dev` — to build the installer itself
 * Kernel build: `bc bison flex libelf-dev libssl-dev dwarves cpio zstd`
-* ISO: `xorriso squashfs-tools debootstrap curl initramfs-tools`
+* ISO: `xorriso squashfs-tools debootstrap curl initramfs-tools` plus
+  `findmnt mount umount mountpoint` (util-linux — the mount-safety
+  guard and cleanup need them; preflight checks and reports all)
   — `build-iso.sh` runs a preflight that checks debootstrap, xorriso,
   mksquashfs, curl and mkinitramfs and prints exactly what is missing
   plus the apt-get line, BEFORE deleting or downloading anything
@@ -57,12 +59,14 @@ kernel.org.
 ## 3. Build the ISO
 
 ```sh
-sudo ./scripts/build-iso.sh                 # default X11 GUI on the ISO
+sudo ./scripts/build-iso.sh                 # or: doas ./scripts/build-iso.sh
 sudo ./scripts/build-iso.sh --gtk           # ALSO bundle the GTK4 wizard
 sudo ./scripts/build-iso.sh --clean         # full rebuild: wipes live-root
                                             # + engine cache + stage tree
 sudo ./scripts/build-iso.sh --arch aarch64  # arm64 (UEFI-only) image
 ```
+
+Run it as root (`sudo ./scripts/build-iso.sh` or `doas ./scripts/build-iso.sh`).
 
 The build is **incremental**: `build/live-root` (the debootstrap'd
 userspace) and `build/cache/` (engine tarballs: xbps, nix, limine) are
@@ -72,6 +76,18 @@ re-stages + re-packs. Use `--clean` when you want a from-scratch build
 its own result; the script stops at the FIRST failure with a clear
 error instead of marching on (`set -euo pipefail` + explicit checks —
 the old blanket `|| true` is gone).
+
+**Mount safety** (the chroot's `/proc` and the bind-mounted module tree
+are real mounts): every mount is registered as it happens and the
+EXIT/INT/TERM traps unmount in REVERSE order, then sweep for anything a
+crashed debootstrap left behind, failing loudly (`!!! umount ... FAILED`
++ a list of what to unmount manually) instead of ignoring errors.
+Before any `rm -rf` of `live-root`/`iso-root` the script aborts with
+`refusing to delete ...` if `findmnt` shows anything still mounted
+under the tree, and all wipes use `rm -rf --one-file-system`. Note the
+latter is a backstop, not the primary guard: bind mounts share their
+source's device number, so `--one-file-system` cannot recognize them
+(verified) — the findmnt check is what actually protects you.
 
 Stages:
 
