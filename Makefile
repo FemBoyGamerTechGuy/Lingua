@@ -93,7 +93,7 @@ $(OBJS_DIR)/gui/demo.o: gui/demo.c
 # ---- tests ------------------------------------------------------------------------
 
 TEST_SRC := tests/test_main.c
-TEST_EXTRA_SRC := gui/worldmap_geo.c gui/worldmap_data.c
+TEST_EXTRA_SRC := gui/worldmap_geo.c gui/worldmap_data.c gui/wizard-core.c
 $(BIN)/lingua-tests: $(patsubst %.c,$(OBJS_DIR)/%.o,$(COMMON_SRC) $(filter-out backend/linguad.c,$(BACKEND_SRC)) $(TEST_SRC) $(TEST_EXTRA_SRC))
 	@mkdir -p $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)

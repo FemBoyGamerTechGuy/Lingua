@@ -15,6 +15,7 @@
 #include "../backend/disks.h"
 #include "../backend/engines/engines.h"
 #include "../backend/privilege.h"
+#include "../gui/wizard-core.h"
 #include "../backend/bootloader.h"
 #include "../backend/locale.h"
 #include "../backend/mirrors.h"
@@ -883,6 +884,79 @@ static void test_privilege(void)
     free(nx);
 }
 
+/* ------------------------------------------------------------------ wizard core */
+
+static char *fake_hash(const char *pw)
+{
+    return xasprintf("$6$fake$%s", pw);
+}
+
+static void test_wizard_core(void)
+{
+    wizcore_init();
+    CHECK(wizcore_page() == WC_PAGE_WELCOME, "core starts on welcome");
+    wizcore_hash_fn = fake_hash;
+
+    /* welcome -> next -> network */
+    char *err = wizcore_next();
+    CHECK(err == NULL && wizcore_page() == WC_PAGE_NETWORK, "welcome advances (%s)",
+          err ? err : "");
+    free(err);
+
+    /* walk to account (map needs no country in the core; distro etc. free) */
+    wizcore_goto(WC_PAGE_ACCOUNT);
+    snprintf(WC.profile.username, sizeof WC.profile.username, "alice");
+    snprintf(WC.in.password, sizeof WC.in.password, "hunter2");
+    snprintf(WC.in.password2, sizeof WC.in.password2, "wrong");
+    err = wizcore_next();
+    CHECK(err != NULL && strstr(err, "twice"), "mismatched passwords blocked (%s)",
+          err ? err : "?");
+    free(err);
+
+    snprintf(WC.in.password2, sizeof WC.in.password2, "hunter2");
+    err = wizcore_next();
+    CHECK(err == NULL, "matching passwords pass (%s)", err ? err : "");
+    CHECK(strstr(WC.profile.password_hash, "$6$fake$hunter2") != NULL,
+          "password hashed into the profile");
+    CHECK(WC.in.password[0] == '\0', "plaintext wiped after commit");
+    free(err);
+
+    /* storage validation incl. LUKS pair (core-level, no widgets) */
+    wizcore_goto(WC_PAGE_STORAGE);
+    err = wizcore_next();
+    CHECK(err != NULL && strstr(err, "Select a target disk"),
+          "storage needs a disk (%s)", err ? err : "?");
+    free(err);
+    snprintf(WC.profile.target_disk, sizeof WC.profile.target_disk, "/dev/vda");
+    WC.profile.encrypt = true;
+    err = wizcore_next();
+    CHECK(err != NULL && strstr(err, "passphrase"),
+          "LUKS needs the passphrase (%s)", err ? err : "?");
+    free(err);
+    snprintf(WC.in.luks_pass, sizeof WC.in.luks_pass, "diskpw");
+    snprintf(WC.in.luks_pass2, sizeof WC.in.luks_pass2, "diskpw");
+    err = wizcore_next();
+    CHECK(err == NULL, "LUKS pair passes (%s)", err ? err : "");
+    CHECK(WC.profile.luks_pass_set && strcmp(WC.profile.luks_passphrase, "diskpw") == 0,
+          "passphrase staged in the profile");
+    free(err);
+
+    /* boot page: BIOS refuses systemd-boot */
+    wizcore_goto(WC_PAGE_BOOT);
+    WC.uefi = false;
+    WC.profile.bootloader = BOOTLOADER_SYSTEMD_BOOT;
+    err = wizcore_next();
+    CHECK(err != NULL && strstr(err, "UEFI"),
+          "systemd-boot refused on BIOS (%s)", err ? err : "?");
+    free(err);
+    WC.profile.bootloader = BOOTLOADER_GRUB;
+    err = wizcore_next();
+    CHECK(err == NULL, "GRUB ok on BIOS (%s)", err ? err : "");
+    free(err);
+
+    wizcore_hash_fn = NULL;
+}
+
 /* ------------------------------------------------------------------ worldmap */
 
 static void test_worldmap(void)
@@ -963,6 +1037,7 @@ int main(void)
     test_firstboot_content();
     test_device_presets();
     test_privilege();
+    test_wizard_core();
     test_worldmap();
 
     printf("\n%d tests, %d failures\n", tests_run, tests_failed);
