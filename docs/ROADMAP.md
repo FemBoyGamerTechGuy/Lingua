@@ -1,5 +1,11 @@
 # Lingua — roadmap
 
+Checkbox legend (since phase 3):
+
+* [x] verified end to end — built, booted, and tested in a real install/VM
+* [~] implemented and unit/dry-run tested only — VM verification pending
+* [ ] not done
+
 ## Phase 1 — backend (done)
 
 * [x] Live ISO foundation: kernel 7.3.8 build script, Limine hybrid ISO,
@@ -34,21 +40,35 @@
 
 ## Phase 3 — hardening & depth
 
-* [ ] LUKS full-disk encryption out of beta (plumbing exists)
-* [ ] LVM, btrfs subvolume layouts, /home separation
-* [ ] Mirror selection/speed test per distro; offline cache of the catalog
-* [ ] JSON parser depth cap (DoS hardening), socket restricted to a group
-      on multi-user systems
-* [ ] Post-install first-boot adjustments (locale regeneration edge cases,
-      initramfs regeneration on distro upgrades)
-* [ ] aarch64 ISOs (engines already take the arch into account)
-* [x] Steam Deck / handheld presets — catalog presets (steam-deck: Plasma +
+* [~] LUKS full-disk encryption out of beta — LUKS2 container on the system
+      partition, passphrase via 0600 /run keyfile (socket-only field, never
+      exported — unit-tested), crypttab with real blkid UUIDs, per-engine
+      packages + initramfs hooks. Unit/dryrun-tested; VM boot pending.
+* [~] LVM (VG lingua, LV root/home/swap), btrfs subvolumes (@ @home @log
+      @snapshots), /home separation — planner + apply + fstab/crypttab with
+      mutual-exclusion validation; 21 unit tests. VM boot pending.
+* [~] Mirror selection/speed test per distro; offline cache — live probe
+      verified from this environment (real Debian ranking 242–654ms),
+      /run cache, profile "mirror" override + GUI/CLI surfaces; VM pending.
+* [~] JSON parser depth cap (64, unit-tested incl. 100-deep rejection),
+      socket restricted to a group via linguad --socket-group (0660 verified
+      live on the test socket; the root-owned chown path needs the real ISO
+      run). Full-ISO verification pending.
+* [~] Post-install first-boot adjustments — one-shot lingua-firstboot
+      service (locale regen + per-distro initramfs regen, self-deleting),
+      content unit-tested incl. sh -n parse; wired into 3 systemd engines.
+      VM boot-verify pending.
+* [~] aarch64 ISOs — build-iso.sh --arch aarch64 (arm64 userspace, aarch64
+      engine tarballs, BOOTAA64.EFI, UEFI-only image) + run-qemu.sh --arch
+      aarch64; the VM recipe itself verified by booting a real Alpine
+      aarch64 ISO under TCG (~32s to login). The Lingua aarch64 ISO itself
+      has not been built+booted (needs a root build host).
+* [~] Steam Deck / handheld presets — catalog presets (steam-deck: Plasma +
       SDDM + gamescope-session, 150% scaling, NVIDIA forced off for the
       AMD APU; generic-handheld: same minus distro switch), profile fields
       (misc.handheldScaling / misc.devicePreset) + Plasma kdeglobals written
-      by the engine; 14 unit tests. Unticked part, to finish next session:
-      the GUI picker page + CLI prompt for presets (the backend + profile
-      layer is complete and tested).
+      by the engine; GUI picker page + CLI prompt included; unit-tested and
+      GUI smoke-tested. VM install pending.
 
 ## Phase 4 — privilege escalation and root access
 
