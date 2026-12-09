@@ -57,6 +57,8 @@ if [[ ! -d "${WORK}/etc" ]]; then
         --include=parted,fdisk,sfdisk,e2fsprogs,dosfstools,btrfs-progs,xfsprogs,f2fs-tools \
         --include=util-linux,mount,blkid,kmod,nano,less,procps,iputils-ping \
         --include=debootstrap,arch-install-scripts,xorriso,squashfs-tools \
+        --include=xserver-xorg,xinit,x11-xserver-utils,libxft2,fontconfig \
+        --include=fonts-dejavu,sudo,passwd \
         trixie "$WORK" http://deb.debian.org/debian
 fi
 echo "(live userspace present: ${WORK}/etc)"
@@ -82,10 +84,13 @@ if [[ ! -x "${STAGE}/usr/local/bin/nix" ]]; then
 fi
 
 echo "=== 4/7 installing Lingua binaries + data ==="
-install -m755 bin/lingua           "${STAGE}/usr/bin/lingua"
-install -m755 bin/linguad           "${STAGE}/usr/sbin/linguad"
-install -m755 bin/lingua-gui-demo   "${STAGE}/usr/bin/lingua-gui-demo"
-install -m644 profiles/*.json        "${STAGE}/lingua-profiles/"
+install -m755 bin/lingua            "${STAGE}/usr/bin/lingua"
+install -m755 bin/linguad            "${STAGE}/usr/sbin/linguad"
+install -m755 bin/lingua-gui-demo    "${STAGE}/usr/bin/lingua-gui-demo"
+install -m755 bin/lingua-gui         "${STAGE}/usr/bin/lingua-gui"
+install -Dm755 scripts/iso/lingua-desktop         "${STAGE}/usr/bin/lingua-desktop"
+install -Dm755 scripts/iso/lingua-desktop-session "${STAGE}/usr/bin/lingua-desktop-session"
+install -m644 profiles/*.json          "${STAGE}/lingua-profiles/"
 
 # timezone data for the country map
 for f in iso3166.tab zone1970.tab; do
@@ -130,11 +135,17 @@ cat > "${STAGE}/boot/limine.conf" <<EOF
 timeout: 5
 interface_branding: Lingua Installer
 
-/Lingua Live Installer (CLI)
+/Lingua Live Installer (GUI)
     protocol: linux
     path: boot():/boot/vmlinuz-${VERSION}
     module_path: boot():/boot/initramfs-${VERSION}.img
-    cmdline: quiet live root=live:LABEL=LINGUA
+    cmdline: quiet live root=live:LABEL=LINGUA lingua.session=gui
+
+/Lingua Live Installer (CLI, serial console)
+    protocol: linux
+    path: boot():/boot/vmlinuz-${VERSION}
+    module_path: boot():/boot/initramfs-${VERSION}.img
+    cmdline: live root=live:LABEL=LINGUA lingua.session=cli console=ttyS0,115200
 
 /Lingua Live Installer (serial console)
     protocol: linux

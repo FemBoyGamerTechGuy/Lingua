@@ -17,11 +17,28 @@ install. `--uefi` for the UEFI path, default is BIOS/SeaBIOS.
 ## Host-side tests (no VM needed)
 
 ```sh
-make check     # 94 unit tests: JSON, profile round-trip + validation rules,
+make check     # 286 unit tests: JSON, profile round-trip + validation rules,
               # catalog data (package names), partition planning, bootloader
-              # policy, Limine config syntax, NixOS option names, wifi parse
+              # policy, Limine config syntax, NixOS option names, wifi parse,
+              # world map hit-testing (Paris/Kansas/ocean/wrong-country)
 ./bin/lingua dryrun profiles/arch-plasma.json   # plan only, prints sfdisk script
 ```
+
+## GUI smoke test (no VM, no root)
+
+The wizard is driven end-to-end by an external synthetic-input driver:
+
+```sh
+Xvfb :99 -screen 0 1024x768x24 &
+./bin/linguad --test &
+DISPLAY=:99 python3 scripts/gui-smoke.py
+# -> shots/page-*.png, 16 unique captures, PASS/FAIL per page
+```
+
+It clicks through all 12 pages (XSendEvent buttons), types into the
+account fields (synthetic keys), clicks France on the map, picks a disk,
+runs the simulated install and verifies every captured page is non-blank
+with PIL. Exit code is non-zero on any failure — usable directly in CI.
 
 ## The QEMU matrix (run before any release)
 

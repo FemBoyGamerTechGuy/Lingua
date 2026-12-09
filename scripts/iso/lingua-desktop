@@ -1,0 +1,44 @@
+#!/bin/sh
+# lingua-desktop — live ISO session startup for the Lingua GUI.
+# Part of Lingua. SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Called by the live environment's autologin. Starts the privileged backend
+# (linguad) as root, then drops to the unprivileged live user and runs the
+# X11 GUI against it. The GUI never needs root — that is the whole design.
+#
+# On a VM-only phase 1 ISO, the live user is "lingua" with no password.
+
+set -eu
+
+DAEMON=/usr/sbin/linguad
+GUI=/usr/bin/lingua-gui
+LIVE_USER=lingua
+
+# --- 1. backend as root -------------------------------------------------
+if [ "$(id -u)" -eq 0 ]; then
+    if [ -x "$DAEMON" ]; then
+        rm -f /run/linguad.sock /run/linguad.pid
+        "$DAEMON" &
+        echo "linguad started (pid $!)"
+    else
+        echo "lingua-desktop: $DAEMON missing — falling back to CLI installer" >&2
+        exec lingua
+    fi
+
+    # --- 2. X server as root -> hand off to the live user ----------------
+    if command -v startx >/dev/null 2>&1 && [ -x "$GUI" ]; then
+        # ensure the unprivileged user exists on the live system
+        id "$LIVE_USER" >/dev/null 2>&1 || useradd -m -s /bin/sh "$LIVE_USER"
+        chown -R "$LIVE_USER" /dev/fb0 2>/dev/null || true
+        chmod 0666 /dev/fb0 2>/dev/null || true
+
+        # startx runs X and drops to the session script below
+        export LINGUA_GUI_USER="$LIVE_USER"
+        exec startx /usr/bin/lingua-desktop-session -- vt1
+    fi
+    # no X available (serial console install, etc.): CLI wizard
+    exec lingua
+fi
+
+echo "lingua-desktop must run as root (the live ISO autologin does)" >&2
+exit 1

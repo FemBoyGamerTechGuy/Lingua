@@ -18,14 +18,19 @@
       client proves the GUI-side story
 * [x] 94 unit tests; QEMU test scripts + matrix
 
-## Phase 2 — GUI
+## Phase 2 — GUI (done)
 
-* [ ] GTK4/libadwaita wizard, unprivileged, driving `linguad` (see
-      docs/PHASE2-GUI.md): map-based country/timezone, distro-aware pages,
-      NVIDIA info popovers, storage editor, progress view
-* [ ] ISO flavor that boots straight to the GUI session (Wayland +
-      labwc/gnome-shell minimal)
-* [ ] `hash_password` IPC op so the GUI never handles hashing locally
+* [x] Unprivileged X11/Xft wizard (`bin/lingua-gui`), driving `linguad`:
+      map-based country/timezone (178-country equirectangular map with
+      click-to-zoom), distro-aware pages, NVIDIA recommendations, storage
+      editor, live validation, progress view — see docs/PHASE2-GUI.md
+* [x] `hash_password` IPC op — the GUI never stores plaintext passwords
+* [x] `linguad --test`: unprivileged daemon mode with simulated disks and
+      installs so the GUI runs (and is CI-tested) on any machine
+* [x] External synthetic-input smoke test: 16 page captures, all unique
+      (scripts/gui-smoke.py) — no VM, no root
+* [x] ISO: lingua-desktop session scripts (root backend + unprivileged GUI
+      under X); build-iso.sh ships the GUI and boots to it
 
 ## Phase 3 — hardening & depth
 

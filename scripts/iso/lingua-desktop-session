@@ -1,0 +1,23 @@
+#!/bin/sh
+# lingua-desktop-session — the per-user X session (started by lingua-desktop
+# via startx). Runs as the UNPRIVILEGED live user; the privileged backend
+# (linguad) is already up on /run/linguad.sock.
+#
+# Part of Lingua. SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+
+# polite environment
+export XDG_RUNTIME_DIR="/tmp/xdg-$(id -u)"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 0700 "$XDG_RUNTIME_DIR"
+
+# simple cursor-less environment: no WM needed for a fullscreen installer
+xsetroot -solid "#10141a"
+
+# fixed geometry: the wizard renders 1024x768 content, X should be at least that
+if command -v xrandr >/dev/null 2>&1; then
+    xrandr --size 1024x768 2>/dev/null || true
+fi
+
+# the GUI itself (unprivileged; talks to /run/linguad.sock)
+exec /usr/bin/lingua-gui

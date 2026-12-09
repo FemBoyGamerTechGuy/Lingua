@@ -52,6 +52,13 @@ always get the latest stable system from your distro's mirrors.
 * **`.json` install profiles.** Save your whole install as JSON, share it,
   edit it, replay it: `lingua apply profile.json`. Same file drives the GUI
   and unattended installs. See [docs/JSON-SPEC.md](docs/JSON-SPEC.md).
+* **The GUI is here (phase 2).** `bin/lingua-gui`: an unprivileged X11/Xft
+  wizard with the Calamares-style country map (click your country →
+  timezone), distro-aware pages, NVIDIA info, live validation and a
+  progress view. Zero GUI dependencies beyond libX11+libXft. Drives the
+  same root backend over the socket. Try it anywhere with
+  `linguad --test & LINGUA_GUI_TEST=1 lingua-gui`. See
+  [docs/PHASE2-GUI.md](docs/PHASE2-GUI.md).
 * **Privilege split.** The backend (`linguad`) runs as root; the GUI runs
   unprivileged and talks to it over a UNIX socket with a JSON protocol.
   The CLI can run either way. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -59,12 +66,22 @@ always get the latest stable system from your distro's mirrors.
 ## Build
 
 ```sh
-make            # bin/lingua, bin/linguad, bin/lingua-gui-demo
-make check      # unit tests (94 tests)
+make            # bin/lingua, bin/linguad, bin/lingua-gui-demo, bin/lingua-gui
+make check      # unit tests (286 tests)
 ```
 
 Requirements: gcc or clang, make, libc with `crypt(3)` (`libcrypt-dev`).
-No other dependencies — the installer is plain C11.
+The GUI additionally needs libX11 + libXft + fontconfig headers
+(`libx11-dev libxft-dev libfontconfig-dev`) at build time only — the
+resulting binary runs anywhere X runs.
+
+GUI smoke test (headless, no root):
+
+```sh
+Xvfb :99 -screen 0 1024x768x24 &
+./bin/linguad --test &
+DISPLAY=:99 python3 scripts/gui-smoke.py
+```
 
 ## Build the ISO
 
@@ -83,9 +100,11 @@ Full walkthrough: [docs/BUILD-ISO.md](docs/BUILD-ISO.md).
 ./scripts/run-qemu.sh --iso lingua-7.3.8.iso --disk testdisk.qcow2 --uefi   # UEFI
 ```
 
-Inside the live environment: `lingua` for the CLI wizard (advanced users),
-or start `linguad` and run `lingua-gui-demo` as a normal user to see the
-unprivileged protocol in action. The real GUI (GTK4) lands in phase 2.
+Inside the live environment the GUI installer starts automatically
+(`lingua-desktop` → root `linguad` + unprivileged `lingua-gui` under X);
+`lingua` remains the CLI wizard for advanced users. On any dev box:
+`linguad --test & LINGUA_GUI_TEST=1 lingua-gui` runs the whole GUI
+against simulated hardware.
 
 ## Repository layout
 
@@ -94,7 +113,8 @@ common/     JSON parser/writer, profile model, utils, logging, IPC
 backend/    linguad (root daemon), engines/ (one per distro family),
             disks, net, locale, bootloader, install orchestrator
 cli/        lingua — interactive wizard + apply/export/dryrun
-gui/        unprivileged demo client (phase-2 GUI reference)
+gui/        lingua-gui (X11 wizard), xui toolkit, world map, demo client
+scripts/iso/ live session startup (root linguad + unprivileged GUI)
 scripts/    build-kernel.sh, build-iso.sh, make-vdisk.sh, run-qemu.sh
 profiles/   ready-to-edit .json install profiles
 docs/       architecture, NVIDIA guide, JSON spec, security, roadmap

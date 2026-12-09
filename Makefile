@@ -11,6 +11,10 @@ CFLAGS   ?= -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -D_GNU_SOURCE
 LDFLAGS  ?=
 LIBS      = -lcrypt
 
+# GUI (X11/Xft).  pkg-config when available, else sane defaults.
+X11_CFLAGS  := $(shell pkg-config --cflags x11 xft 2>/dev/null || echo -I/usr/include/X11 -I/usr/include/freetype2)
+X11_LIBS    := $(shell pkg-config --libs x11 xft 2>/dev/null || echo -lX11 -lXft)
+
 COMMON_SRC := common/util.c common/json.c common/log.c common/proc.c \
               common/sysinfo.c common/ipc.c common/profile.c
 BACKEND_SRC := backend/catalog.c backend/disks.c backend/net.c backend/locale.c \
@@ -26,7 +30,9 @@ ALL_INC := -Icommon -Ibackend -Ibackend/engines
 BIN := bin
 OBJS_DIR := obj
 
-all: $(BIN)/lingua $(BIN)/linguad $(BIN)/lingua-gui-demo
+GUI_SRC := gui/xui.c gui/worldmap.c gui/worldmap_geo.c gui/worldmap_data.c gui/daemon.c gui/wizard.c
+
+all: $(BIN)/lingua $(BIN)/linguad $(BIN)/lingua-gui-demo $(BIN)/lingua-gui
 
 # ---- common + backend static libs -------------------------------------------------
 
@@ -60,6 +66,15 @@ $(BIN)/lingua-gui-demo: $(OBJS_DIR)/gui/demo.o $(OBJS_DIR)/libcommon.a
 	@mkdir -p $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^
 
+# the phase-2 GUI wizard (unprivileged X11/Xft client over the linguad socket)
+$(OBJS_DIR)/gui/%.o: gui/%.c
+	@mkdir -p $(OBJS_DIR)/gui
+	$(CC) $(CFLAGS) $(ALL_INC) $(X11_CFLAGS) -c $< -o $@
+
+$(BIN)/lingua-gui: $(patsubst %.c,$(OBJS_DIR)/%.o,$(GUI_SRC)) $(OBJS_DIR)/libcommon.a
+	@mkdir -p $(BIN)
+	$(CC) $(CFLAGS) -o $@ $^ $(X11_LIBS)
+
 $(OBJS_DIR)/gui/demo.o: gui/demo.c
 	@mkdir -p $(OBJS_DIR)/gui
 	$(CC) $(CFLAGS) $(ALL_INC) -c $< -o $@
@@ -67,7 +82,8 @@ $(OBJS_DIR)/gui/demo.o: gui/demo.c
 # ---- tests ------------------------------------------------------------------------
 
 TEST_SRC := tests/test_main.c
-$(BIN)/lingua-tests: $(patsubst %.c,$(OBJS_DIR)/%.o,$(COMMON_SRC) $(filter-out backend/linguad.c,$(BACKEND_SRC)) $(TEST_SRC))
+TEST_EXTRA_SRC := gui/worldmap_geo.c gui/worldmap_data.c
+$(BIN)/lingua-tests: $(patsubst %.c,$(OBJS_DIR)/%.o,$(COMMON_SRC) $(filter-out backend/linguad.c,$(BACKEND_SRC)) $(TEST_SRC) $(TEST_EXTRA_SRC))
 	@mkdir -p $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
@@ -80,6 +96,7 @@ install: all
 	install -Dm755 $(BIN)/lingua $(DESTDIR)/usr/bin/lingua
 	install -Dm755 $(BIN)/linguad $(DESTDIR)/usr/sbin/linguad
 	install -Dm755 $(BIN)/lingua-gui-demo $(DESTDIR)/usr/bin/lingua-gui-demo
+	install -Dm755 $(BIN)/lingua-gui $(DESTDIR)/usr/bin/lingua-gui
 
 clean:
 	rm -rf $(OBJS_DIR) $(BIN)

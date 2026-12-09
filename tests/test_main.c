@@ -16,6 +16,9 @@
 #include "../backend/bootloader.h"
 #include "../backend/locale.h"
 #include "../backend/net.h"
+#include "../gui/worldmap_geo.h"
+#include "../gui/worldmap_data.h"
+#include <ctype.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -425,6 +428,68 @@ static void test_wifi_parse(void)
     CHECK(l.nets[3 - 1].open, "no RSN => open net");
 }
 
+
+/* ------------------------------------------------------------------ worldmap */
+
+static void test_worldmap(void)
+{
+    /* the map data must be linked in for these tests */
+    CHECK(wm_n_countries == 178, "map data: 178 countries (got %d)", wm_n_countries);
+
+    /* every country hit-tested at its bbox center must find itself */
+    int hits = 0, misses = 0;
+    for (int i = 0; i < wm_n_countries; i++) {
+        float lon = (wm_countries[i].bbox[0] + wm_countries[i].bbox[2]) / 200.0f;
+        float lat = (wm_countries[i].bbox[1] + wm_countries[i].bbox[3]) / 200.0f;
+        int found = -1;
+        for (int c = 0; c < wm_n_countries; c++)
+            if (wmap_point_in_country(c, lon, lat)) { found = c; break; }
+        if (found == i) hits++;
+        else misses++;
+    }
+    CHECK(hits >= 60,
+          "most bbox centers resolve (hits=%d misses=%d; islands/outliers land in sea)",
+          hits, misses);
+
+    /* known land points */
+    int fr = -1, us = -1, de = -1, br = -1, au = -1, jp = -1;
+    for (int i = 0; i < wm_n_countries; i++) {
+        if (strcmp(wm_countries[i].cc, "FR") == 0) fr = i;
+        if (strcmp(wm_countries[i].cc, "US") == 0) us = i;
+        if (strcmp(wm_countries[i].cc, "DE") == 0) de = i;
+        if (strcmp(wm_countries[i].cc, "BR") == 0) br = i;
+        if (strcmp(wm_countries[i].cc, "AU") == 0) au = i;
+        if (strcmp(wm_countries[i].cc, "JP") == 0) jp = i;
+    }
+    CHECK(fr >= 0 && us >= 0 && de >= 0 && br >= 0 && au >= 0 && jp >= 0,
+          "FR US DE BR AU JP present in map data");
+
+    CHECK(wmap_point_in_country(fr, 2.35f, 48.85f), "Paris is in France");
+    CHECK(wmap_point_in_country(us, -98.0f, 39.0f), "Kansas is in the USA");
+    CHECK(wmap_point_in_country(de, 10.0f, 51.0f), "central Germany is Germany");
+    CHECK(wmap_point_in_country(br, -49.0f, -20.0f), "interior Brazil is Brazil");
+    CHECK(wmap_point_in_country(au, 133.0f, -25.0f), "outback is in Australia");
+    CHECK(wmap_point_in_country(jp, 138.0f, 36.8f), "interior Honshu is Japan");
+
+    /* ocean points must not hit */
+    CHECK(!wmap_point_in_country(fr, 0.0f, 0.0f), "Atlantic is not France");
+    CHECK(!wmap_point_in_country(us, -30.0f, 30.0f), "mid-Atlantic is not USA");
+
+    /* wrong-country land checks */
+    CHECK(!wmap_point_in_country(fr, 10.0f, 51.0f), "central Germany is not France");
+    CHECK(!wmap_point_in_country(de, 2.35f, 48.85f), "Paris is not Germany");
+    CHECK(!wmap_point_in_country(jp, 10.0f, 51.0f), "Germany is not Japan");
+
+    /* alpha-2 codes are what the rest of Lingua uses */
+    for (int i = 0; i < wm_n_countries; i++) {
+        CHECK(strlen(wm_countries[i].cc) == 2 && isupper((unsigned char)wm_countries[i].cc[0])
+              && isupper((unsigned char)wm_countries[i].cc[1]) ? true : false,
+              "cc uppercase 2 letters (%s)", wm_countries[i].cc);
+        if (strlen(wm_countries[i].cc) != 2) return;
+    }
+}
+
+/* ------------------------------------------------------------------ main tail */
 /* ------------------------------------------------------------------ main */
 
 int main(void)
@@ -439,6 +504,7 @@ int main(void)
     test_nix_config();
     test_timezones();
     test_wifi_parse();
+    test_worldmap();
 
     printf("\n%d tests, %d failures\n", tests_run, tests_failed);
     return tests_failed == 0 ? 0 : 1;

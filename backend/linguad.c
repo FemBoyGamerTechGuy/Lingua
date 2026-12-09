@@ -55,6 +55,9 @@ typedef struct {
 
 static Job job = { .state = JOB_IDLE };
 
+/* --test mode: unprivileged socket, simulated installs (see main()) */
+static bool g_test_mode;
+
 /* log sink that records the tail + state transitions */
 static void job_log_sink(LogLevel lvl, const char *msg, void *ud)
 {
@@ -123,6 +126,25 @@ static JValue *reply_err(const char *fmt, ...)
 static JValue *op_disks_list(void)
 {
     JValue *r = reply_ok();
+    if (g_test_mode) {
+        /* simulated hardware so the GUI is fully drivable in dev/CI */
+        JValue *arr = json_new_array();
+        static const struct { const char *p; const char *m; unsigned long long sz; } sim[] = {
+            { "/dev/vda", "QEMU Virtual HDD (simulated)", 40ULL * 1024 * 1024 * 1024 },
+            { "/dev/vdb", "QEMU Virtual CD-ROM (simulated installer medium)", 900ULL * 1024 * 1024 },
+        };
+        for (size_t i = 0; i < sizeof sim / sizeof sim[0]; i++) {
+            JValue *o = json_new_object();
+            json_obj_set_str(o, "path", sim[i].p);
+            json_obj_set_str(o, "model", sim[i].m);
+            json_obj_set_num(o, "sizeBytes", (double)sim[i].sz);
+            json_obj_set_bool(o, "removable", i == 1);
+            json_obj_set_bool(o, "isInstallerMedium", i == 1);
+            json_arr_push(arr, o);
+        }
+        json_obj_set(r, "disks", arr);
+        return r;
+    }
     DiskList dl;
     disks_scan(&dl);
     JValue *arr = json_new_array();
@@ -362,6 +384,48 @@ static JValue *dispatch(const JValue *req)
             free(verr);
             return r;
         }
+
+        /* TEST MODE: simulate the install so the GUI's progress page can be
+         * exercised without root, disks or a network.  The fake steps mirror
+         * the real orchestrator's order. */
+        if (g_test_mode) {
+            job_log_clear(&job);
+            free(job.error);
+            job.error = NULL;
+            if (getenv("LINGUA_SIM") && str_ieq(getenv("LINGUA_SIM"), "fail")) {
+                job.state = JOB_FAILED;
+                job.error = xasprintf("simulated failure (LINGUA_SIM=fail)");
+                job_log_sink(LOG_ERROR, job.error, &job);
+            } else {
+                static const char *steps[] = {
+                    "Checking virtual machine environment",
+                    "Connecting to network mirrors",
+                    "Partitioning target disk",
+                    "Formatting filesystems",
+                    "Bootstrapping base system",
+                    "Configuring repositories",
+                    "Installing kernel and firmware",
+                    "Installing NVIDIA driver",
+                    "Installing desktop environment",
+                    "Configuring locale and timezone",
+                    "Creating user account",
+                    "Installing bootloader",
+                    "Generating fstab and finalizing",
+                    "Syncing and unmounting",
+                };
+                log_progress_set_total((int)(sizeof steps / sizeof steps[0]));
+                for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+                    log_progress_next();
+                    job_log_sink(LOG_STEP, steps[i], &job);
+                }
+                job.state = JOB_DONE;
+            }
+            JValue *r = reply_ok();
+            json_obj_set_bool(r, "started", true);
+            json_obj_set_bool(r, "simulated", true);
+            return r;
+        }
+
         /* persist to a temp profile for the child */
         char *pp = xasprintf("/run/lingua-job.%d.json", (int)getpid());
         if (!profile_save_file(&p, pp, &err)) {
@@ -449,6 +513,18 @@ static JValue *dispatch(const JValue *req)
         return r;
     }
 
+    if (str_ieq(op, "hash_password")) {
+        /* GUI-side hashing so plaintext passwords never leave the entry
+         * field: the backend returns a SHA-512 crypt hash. */
+        const char *pw = json_obj_get_str(req, "password", NULL);
+        if (!pw) return reply_err("missing password");
+        char *hash = password_hash(pw);
+        if (!hash) return reply_err("crypt(3) failed");
+        JValue *r = reply_ok();
+        json_obj_set_str(r, "hash", hash);
+        return r;
+    }
+
     return reply_err("unknown op '%s'", op);
 }
 
@@ -457,16 +533,34 @@ static JValue *dispatch(const JValue *req)
 static volatile sig_atomic_t g_stop = 0;
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
+/* --test mode: run WITHOUT root, bind /tmp/linguad-test.sock, refuse real
+ * installs and instead simulate progress (LINGUA_SIM).  This is how the GUI
+ * is developed and smoke-tested on any machine, including CI. */
 int main(int argc, char **argv)
 {
-    if (geteuid() != 0) {
-        fprintf(stderr, "linguad: must run as root (the GUI talks to it unprivileged)\n");
-        return 1;
-    }
+    const char *sock_path = LINGUA_SOCKET;
     bool foreground = true;
-    for (int i = 1; i < argc; i++)
+    for (int i = 1; i < argc; i++) {
         if (str_ieq(argv[i], "-d") || str_ieq(argv[i], "--daemonize"))
             foreground = false;
+        else if (str_ieq(argv[i], "--test")) {
+            g_test_mode = true;
+            sock_path = "/tmp/linguad-test.sock";
+        } else if (str_ieq(argv[i], "-h") || str_ieq(argv[i], "--help")) {
+            printf("usage: linguad [--daemonize] [--test]\n"
+                   "  --test   unprivileged mode on /tmp/linguad-test.sock;\n"
+                   "           installs are simulated, never executed\n");
+            return 0;
+        }
+    }
+
+    if (geteuid() != 0 && !g_test_mode) {
+        fprintf(stderr, "linguad: must run as root (the GUI talks to it unprivileged).\n"
+                        "        For GUI development without root use: linguad --test\n");
+        return 1;
+    }
+    if (g_test_mode)
+        LOG_INF("TEST MODE: unprivileged socket %s, installs are simulated", sock_path);
 
     /* log file for post-mortem debugging */
     mkdir_p(LINGUA_LOGDIR);
@@ -478,25 +572,29 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     signal(SIGCHLD, SIG_DFL);
 
-    unlink(LINGUA_SOCKET);
+    unlink(sock_path);
     int sock = socket(AF_UNIX, SOCK_STREAM, 0);
     if (sock < 0) { perror("socket"); return 1; }
 
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
-    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", LINGUA_SOCKET);
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", sock_path);
     if (bind(sock, (struct sockaddr *)&addr, sizeof addr) != 0) {
-        perror("bind " LINGUA_SOCKET);
+        perror("bind");
+        fprintf(stderr, "linguad: could not bind %s\n", sock_path);
         return 1;
     }
-    chmod(LINGUA_SOCKET, 0666);
+    chmod(sock_path, 0666);
     listen(sock, 16);
 
-    /* pidfile */
-    FILE *pf = fopen(LINGUA_PIDFILE, "w");
-    if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
+    /* pidfile (skip in test mode: /run may not be writable) */
+    if (!g_test_mode) {
+        FILE *pf = fopen(LINGUA_PIDFILE, "w");
+        if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
+    }
 
-    LOG_INF("linguad %s ready (kernel %s ISO, socket %s)",
-            LINGUA_VERSION, LINGUA_KERNEL_VER, LINGUA_SOCKET);
+    LOG_INF("linguad %s ready (kernel %s ISO, socket %s%s)",
+            LINGUA_VERSION, LINGUA_KERNEL_VER, sock_path,
+            g_test_mode ? " [TEST]" : "");
 
     if (!foreground) {
         pid_t pid = fork();
@@ -545,8 +643,8 @@ int main(int argc, char **argv)
         if (client_shutdown) break;
     }
 
-    unlink(LINGUA_SOCKET);
-    unlink(LINGUA_PIDFILE);
+    unlink(sock_path);
+    if (!g_test_mode) unlink(LINGUA_PIDFILE);
     LOG_INF("linguad stopped");
     log_close();
     return 0;

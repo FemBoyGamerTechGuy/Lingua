@@ -29,7 +29,8 @@ exactly these calls.
 | `nv_choices` | `distro` | `choices: [{driver,summary,cards,recommended}]`, `explain: {driver → long text}` |
 | `de_list` | `distro` | `desktops: [{id,name,displayManager}]` — only what the distro offers |
 | `profile_validate` | `profile` | — (or `error` with the rule violated) |
-| `install` | `profile` | `started: true` |
+| `hash_password` | `password` | `hash` — SHA-512 crypt(3); lets the GUI keep plaintext out of the profile |
+| `install` | `profile` | `started: true` (test mode: `simulated: true`) |
 | `install_status` | — | `state: idle/running/done/failed`, `step`, `total`, `log: [...]`, `error?` |
 | `install_cancel` | — | `cancelled` |
 | `profile_save` | `profile`, `filename` | `path` (written under /tmp for the unprivileged user) |
@@ -56,7 +57,20 @@ exactly these calls.
    "log":["Bootstrapping Arch Linux (pacstrap)","…"]}
 ```
 
-## GUI flow (what phase 2 implements)
+## Test mode (`linguad --test`)
+
+For GUI development, CI and the smoke test — runs **without root** on
+`/tmp/linguad-test.sock`:
+
+* `disks_list` returns two simulated QEMU drives (one flagged installer medium)
+* `install` never executes anything: it walks a fake 14-step progress
+  matching the real orchestrator order; set `LINGUA_SIM=fail` in the
+  daemon's environment to get an instant failure with an error (tests the
+  error paths in the frontend)
+* `hash_password` and all read-only ops are real
+* the socket path is overridable: `LINGUA_GUI_TEST_SOCK=/x`
+
+## GUI flow (phase 2 is built; this is what it implements)
 
 1. `ping` → show version; `vm_guard` → big red banner if `vm` is false.
 2. `distros` → distro picker; store `uefi` to filter bootloader choices.
