@@ -7,7 +7,12 @@ One-time setup, then two commands.
 * Linux with root (or a container) for the debootstrap chroot
 * `gcc make libcrypt-dev` — to build the installer itself
 * Kernel build: `bc bison flex libelf-dev libssl-dev dwarves cpio zstd`
-* ISO: `xorriso squashfs-tools debootstrap curl`
+* ISO: `xorriso squashfs-tools debootstrap curl initramfs-tools`
+  — `build-iso.sh` runs a preflight that checks debootstrap, xorriso,
+  mksquashfs, curl and mkinitramfs and prints exactly what is missing
+  plus the apt-get line, BEFORE deleting or downloading anything
+* `limine` (or the limine-host tool built from the tarball) for the
+  BIOS stage-1 install — the script dies with a clear error without it
 * QEMU for testing: `qemu-system-x86 qemu-utils ovmf` (UEFI test boots)
 
 Debian/Ubuntu quick install:
@@ -15,14 +20,16 @@ Debian/Ubuntu quick install:
 ```sh
 sudo apt install build-essential libcrypt-dev bc bison flex libelf-dev \
      libssl-dev dwarves cpio zstd xorriso squashfs-tools debootstrap curl \
-     qemu-system-x86 qemu-utils ovmf
+     initramfs-tools limine qemu-system-x86 qemu-utils ovmf
 ```
 
 ## 1. Build the installer
 
 ```sh
-make            # bin/lingua, bin/linguad, bin/lingua-gui-demo
-make check      # 94 unit tests must pass
+make            # bin/lingua, bin/linguad, bin/lingua-gui, bin/lingua-gui-demo
+make check      # 398 unit tests must pass
+make gui-gtk    # optional: bin/lingua-gui-gtk (needs libgtk-4-dev;
+                # auto-skips with a note when gtk4 is absent)
 ```
 
 ## 2. Build the kernel (7.3.8)
@@ -50,28 +57,51 @@ kernel.org.
 ## 3. Build the ISO
 
 ```sh
-sudo ./scripts/build-iso.sh
+sudo ./scripts/build-iso.sh                 # default X11 GUI on the ISO
+sudo ./scripts/build-iso.sh --gtk           # ALSO bundle the GTK4 wizard
+sudo ./scripts/build-iso.sh --clean         # full rebuild: wipes live-root
+                                            # + engine cache + stage tree
+sudo ./scripts/build-iso.sh --arch aarch64  # arm64 (UEFI-only) image
 ```
+
+The build is **incremental**: `build/live-root` (the debootstrap'd
+userspace) and `build/cache/` (engine tarballs: xbps, nix, limine) are
+kept between runs — a re-run skips debootstrap and downloads, and just
+re-stages + re-packs. Use `--clean` when you want a from-scratch build
+(e.g. after changing the debootstrap package list). Every step checks
+its own result; the script stops at the FIRST failure with a clear
+error instead of marching on (`set -euo pipefail` + explicit checks —
+the old blanket `|| true` is gone).
 
 Stages:
 
-1. Stage tree `iso-root/` (boot/, EFI/BOOT/, usr/bin, data dirs).
-2. Live userspace: `debootstrap --variant=minbase trixie` + the tools the
-   installer drives (parted, sfdisk, mkfs.*, iw, wpa_supplicant, dhcpcd,
-   debootstrap, arch-install-scripts, xorriso, squashfs-tools).
-3. Bundled engines: **xbps-static** (Void) from
-   `repo-default.voidlinux.org/static`, **nix 2.36.0** static tarball from
-   `releases.nixos.org` — debootstrap and pacstrap already come from step 2,
-   dnf is used via Everything-tree `--repofrompath` on the installed system.
-4. Lingua binaries + profiles + tz data (`iso3166.tab`, `zone1970.tab` for
-   the country map).
-5. Kernel `bzImage` → `iso-root/boot/vmlinuz-7.3.8` + **Limine v12.11.3**
-   binaries (limine-bios.sys, BIOS/UEFI CD boot images, BOOTX64.EFI) +
-   generated `limine.conf` with the live entries.
-6. Live userspace squashed into `iso-root/live/squashfs.img`.
-7. `xorriso -as mkisofs` hybrid BIOS+UEFI image
-   (per Limine USAGE.md), then `limine bios-install` on the ISO for the
-   MBR/el-torito stage.
+0. **Preflight**: every host tool (debootstrap, xorriso, mksquashfs,
+   curl, mkinitramfs) is checked and reported BEFORE anything is
+   deleted or downloaded; missing tools abort with the apt-get line.
+1. Stage tree `iso-root/` (boot/, EFI/BOOT/, usr/bin, data dirs,
+   run/ created before the live marker is touched).
+2. Live userspace: `debootstrap --variant=minbase trixie` + the tools
+   the installer drives (parted, sfdisk, mkfs.*, iw, wpa_supplicant,
+   dhcpcd, debootstrap, arch-install-scripts, xorriso, squashfs-tools,
+   initramfs-tools for the initramfs build). **Kept between runs.**
+3. Bundled engines, each checked against what is already staged and
+   downloaded only through the persistent `build/cache/`:
+   **xbps-static** (Void) from `repo-default.voidlinux.org/static`,
+   **nix 2.36.0** static tarball from `releases.nixos.org` — debootstrap
+   and pacstrap come from step 2, dnf runs via Everything-tree
+   `--repofrompath` on the installed system. A failed nix/xbps copy
+   aborts the build.
+4. Lingua binaries + profiles + tz data (`iso3166.tab`, `zone1970.tab`).
+5. Kernel `bzImage` → `iso-root/boot/vmlinuz-7.3.8`; the initramfs is
+   built INSIDE the live chroot with `mkinitramfs 7.3.8` and OUR module
+   tree bind-mounted at `/lib/modules/7.3.8` — never the host kernel.
+   **Limine v12.11.3** binaries + generated `limine.conf` with the live
+   entries.
+6. Live userspace squashed into `iso-root/live/squashfs.img`
+   (`-e proc -e sys -e dev -e run`).
+7. `xorriso -as mkisofs` hybrid BIOS+UEFI image (per Limine USAGE.md),
+   then `limine bios-install` on the ISO — a hard requirement for BIOS
+   boots, and a hard error when the tool is missing.
 
 Output: `lingua-7.3.8.iso` (hybrid: BIOS *and* UEFI boot from the same file).
 
