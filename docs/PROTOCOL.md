@@ -57,6 +57,16 @@ exactly these calls.
    "log":["Bootstrapping Arch Linux (pacstrap)","…"]}
 ```
 
+## Socket modes
+
+Default is 0666 (live ISO, single operator). Multi-user hosts:
+
+```
+linguad --socket-group installers   # root:installers, mode 0660
+```
+
+Unknown group → startup error. The GUI user must be a member of the group.
+
 ## Test mode (`linguad --test`)
 
 For GUI development, CI and the smoke test — runs **without root** on

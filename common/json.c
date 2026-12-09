@@ -12,9 +12,15 @@
 
 /* ------------------------------------------------------------------ parser */
 
+/* DoS hardening: maximum nesting the parser will descend into before it
+ * rejects the input. A hostile client could otherwise nest arrays/objects
+ * deeply enough to exhaust the C stack even under the 256 KiB line limit. */
+#define JSON_MAX_DEPTH 64
+
 typedef struct {
     const char *p;
     const char *err;
+    int         depth;
 } Pctx;
 
 static JValue *p_value(Pctx *c);
@@ -222,44 +228,55 @@ static JValue *p_number(Pctx *c)
 
 static JValue *p_object(Pctx *c)
 {
+    if (c->depth >= JSON_MAX_DEPTH)
+        return p_fail(c, "nesting too deep (max 64)");
+    c->depth++;
     JValue *o = p_new(JV_OBJECT);
     c->p++; /* '{' */
     p_skip_ws(c);
-    if (*c->p == '}') { c->p++; return o; }
+    if (*c->p == '}') { c->p++; c->depth--; return o; }
     while (true) {
         p_skip_ws(c);
         JValue *k = p_string(c);
-        if (!k) { json_free(o); return NULL; }
+        if (!k) { json_free(o); c->depth--; return NULL; }
         p_skip_ws(c);
-        if (*c->p != ':') { json_free(k); json_free(o); return p_fail(c, "expected ':'"); }
+        if (*c->p != ':') {
+            json_free(k); json_free(o); c->depth--;
+            return p_fail(c, "expected ':'");
+        }
         c->p++;
         JValue *v = p_value(c);
-        if (!v) { json_free(k); json_free(o); return NULL; }
+        if (!v) { json_free(k); json_free(o); c->depth--; return NULL; }
         jv_append(o, k->string, v);
         k->string = NULL;
         json_free(k);
         p_skip_ws(c);
         if (*c->p == ',') { c->p++; continue; }
-        if (*c->p == '}') { c->p++; return o; }
+        if (*c->p == '}') { c->p++; c->depth--; return o; }
         json_free(o);
+        c->depth--;
         return p_fail(c, "expected ',' or '}'");
     }
 }
 
 static JValue *p_array(Pctx *c)
 {
+    if (c->depth >= JSON_MAX_DEPTH)
+        return p_fail(c, "nesting too deep (max 64)");
+    c->depth++;
     JValue *a = p_new(JV_ARRAY);
     c->p++; /* '[' */
     p_skip_ws(c);
-    if (*c->p == ']') { c->p++; return a; }
+    if (*c->p == ']') { c->p++; c->depth--; return a; }
     while (true) {
         JValue *v = p_value(c);
-        if (!v) { json_free(a); return NULL; }
+        if (!v) { json_free(a); c->depth--; return NULL; }
         json_arr_push(a, v);
         p_skip_ws(c);
         if (*c->p == ',') { c->p++; continue; }
-        if (*c->p == ']') { c->p++; return a; }
+        if (*c->p == ']') { c->p++; c->depth--; return a; }
         json_free(a);
+        c->depth--;
         return p_fail(c, "expected ',' or ']'");
     }
 }
@@ -293,7 +310,7 @@ JValue *json_parse(const char *text, const char **err)
         if (err) *err = "null input";
         return NULL;
     }
-    Pctx c = { text, NULL };
+    Pctx c = { text, NULL, 0 };
     JValue *v = p_value(&c);
     if (!v) {
         if (err) *err = c.err ? c.err : "parse error";

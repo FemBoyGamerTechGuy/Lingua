@@ -29,6 +29,7 @@
 #include "profile.h"
 
 #include <errno.h>
+#include <grp.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -539,6 +540,7 @@ static void on_signal(int sig) { (void)sig; g_stop = 1; }
 int main(int argc, char **argv)
 {
     const char *sock_path = LINGUA_SOCKET;
+    const char *sock_group = NULL;   /* NULL = world (live ISO default) */
     bool foreground = true;
     for (int i = 1; i < argc; i++) {
         if (str_ieq(argv[i], "-d") || str_ieq(argv[i], "--daemonize"))
@@ -546,10 +548,15 @@ int main(int argc, char **argv)
         else if (str_ieq(argv[i], "--test")) {
             g_test_mode = true;
             sock_path = "/tmp/linguad-test.sock";
+        } else if (str_ieq(argv[i], "--socket-group") && i + 1 < argc) {
+            sock_group = argv[++i];
         } else if (str_ieq(argv[i], "-h") || str_ieq(argv[i], "--help")) {
-            printf("usage: linguad [--daemonize] [--test]\n"
-                   "  --test   unprivileged mode on /tmp/linguad-test.sock;\n"
-                   "           installs are simulated, never executed\n");
+            printf("usage: linguad [--daemonize] [--test] [--socket-group GROUP]\n"
+                   "  --test            unprivileged mode on /tmp/linguad-test.sock;\n"
+                   "                    installs are simulated, never executed\n"
+                   "  --socket-group G  restrict the socket to a group (0660 root:G)\n"
+                   "                    instead of the live-ISO default 0666 — use on\n"
+                   "                    multi-user hosts\n");
             return 0;
         }
     }
@@ -583,7 +590,35 @@ int main(int argc, char **argv)
         fprintf(stderr, "linguad: could not bind %s\n", sock_path);
         return 1;
     }
-    chmod(sock_path, 0666);
+    if (sock_group) {
+        /* multi-user host: 0660 root:GROUP so only the operator group can
+         * talk to the daemon (see docs/SECURITY.md).  Group must exist;
+         * ownership change requires root — refused otherwise (except in
+         * --test mode, where the mode + lookup are still exercised). */
+        errno = 0;
+        struct group *gr = getgrnam(sock_group);
+        if (!gr) {
+            fprintf(stderr, "linguad: --socket-group: unknown group '%s'%s\n",
+                    sock_group, errno ? strerror(errno) : "");
+            unlink(sock_path);
+            return 1;
+        }
+        if (g_test_mode) {
+            chmod(sock_path, 0660);
+            LOG_INF("TEST MODE: socket mode 0660 for group %s "
+                    "(no ownership change without root)", sock_group);
+        } else if (chown(sock_path, 0, gr->gr_gid) != 0) {
+            perror("linguad: chown socket");
+            unlink(sock_path);
+            return 1;
+        } else {
+            chmod(sock_path, 0660);
+            LOG_INF("socket restricted to group %s (gid %d, mode 0660)",
+                    sock_group, (int)gr->gr_gid);
+        }
+    } else {
+        chmod(sock_path, 0666);   /* live ISO: single-operator machine */
+    }
     listen(sock, 16);
 
     /* pidfile (skip in test mode: /run may not be writable) */

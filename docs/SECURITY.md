@@ -67,10 +67,14 @@ NVIDIA-without-nonfree are all rejected before the first `sfdisk`.
 ## Attack surface notes
 
 * The socket is 0666 on the live ISO: acceptable there (single operator, no
-  other users). On a multi-user host, restrict with a group. Phase 2 adds a
-  polkit-style handshake to keep the socket tighter.
-* The JSON parser is bounds-checked with no recursion cap on depth — depth is
-  bounded by the 256 KiB line limit in practice; a formal depth cap is on the
-  roadmap (issues welcome).
+  other users). On a multi-user host, start the daemon with
+  `linguad --socket-group <group>`: the socket becomes `root:<group>` mode
+  0660, and only the operator group can connect. An unknown group name is a
+  hard startup error. (A polkit-style handshake remains a possible future
+  tightening.)
+* The JSON parser is bounds-checked **and** recursion-capped at 64 nesting
+  levels (arrays/objects) since phase 3 — a hostile client gets
+  "nesting too deep" instead of exhausting the C stack, whatever the line
+  length. Covered by unit tests (63-deep parses, 100-deep rejected).
 * All downloads go over HTTPS from the distro's official hosts; the ISO build
   pins Limine/xbps-static/nix URLs (verified 2026-12-09).

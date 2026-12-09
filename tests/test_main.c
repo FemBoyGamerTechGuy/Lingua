@@ -109,6 +109,59 @@ static void test_json(void)
     CHECK(bad == NULL, "malformed JSON rejected");
     JValue *bad2 = json_parse("{\"a\":1}trailing", NULL);
     CHECK(bad2 == NULL, "trailing data rejected");
+
+    /* depth cap (DoS hardening): deep nesting must be rejected, not crash */
+    {
+        /* 63 nested arrays + wrapper = fine */
+        char *deep_ok = xmalloc(300);
+        size_t n = 0;
+        for (int i = 0; i < 63; i++) deep_ok[n++] = '[';
+        deep_ok[n++] = '1';
+        for (int i = 0; i < 63; i++) deep_ok[n++] = ']';
+        deep_ok[n] = '\0';
+        const char *e1 = NULL;
+        JValue *ok1 = json_parse(deep_ok, &e1);
+        CHECK(ok1 != NULL, "63-deep array parses (%s)", e1 ? e1 : "");
+        if (ok1) { JValue *v = ok1; int d = 0;
+            while (v && v->type == JV_ARRAY) { v = v->n ? v->items[0] : NULL; d++; }
+            CHECK(d == 63, "depth is 63, got %d", d); }
+        json_free(ok1);
+        free(deep_ok);
+
+        /* 100 nested arrays: rejected with the depth error */
+        char *deep_bad = xmalloc(400);
+        n = 0;
+        for (int i = 0; i < 100; i++) deep_bad[n++] = '[';
+        deep_bad[n++] = '1';
+        for (int i = 0; i < 100; i++) deep_bad[n++] = ']';
+        deep_bad[n] = '\0';
+        const char *e2 = NULL;
+        JValue *ok2 = json_parse(deep_bad, &e2);
+        CHECK(ok2 == NULL, "100-deep array rejected");
+        CHECK(e2 && strstr(e2, "deep"), "error mentions depth (%s)", e2 ? e2 : "");
+        free(deep_bad);
+
+        /* objects are capped the same way */
+        char *obj_bad = xmalloc(4000);
+        n = 0;
+        for (int i = 0; i < 100; i++) n += (size_t)snprintf(obj_bad + n, 300, "{\"a\":");
+        snprintf(obj_bad + n, 16, "1");
+        for (int i = 0; i < 100; i++) n += (size_t)snprintf(obj_bad + n, 16, "}");
+        const char *e3 = NULL;
+        JValue *ok3 = json_parse(obj_bad, &e3);
+        CHECK(ok3 == NULL, "100-deep object rejected");
+        free(obj_bad);
+
+        /* shallow-but-wide input still parses (cap is on depth, not breadth) */
+        JValue *wide = json_new_array();
+        for (int i = 0; i < 5000; i++) json_arr_push(wide, json_new_number(i));
+        char *wtxt = json_write(wide, false);
+        JValue *wback = json_parse(wtxt, NULL);
+        CHECK(wback != NULL && wback->n == 5000, "wide array (5000) parses");
+        json_free(wback);
+        free(wtxt);
+        json_free(wide);
+    }
 }
 
 /* ------------------------------------------------------------------ profile */
