@@ -250,9 +250,10 @@ char *profile_validate(const LinguaProfile *p, bool uefi_firmware)
         return xasprintf("manual layout has no root partition");
 
     if (p->n_parts > 0 && p->n_parts <= 16) {
-        int roots = 0, swaps = 0, esps = 0;
+        int roots = 0, swaps = 0, esps = 0, homes = 0;
         for (size_t i = 0; i < p->n_parts; i++) {
             if (str_ieq(p->parts[i].mountpoint, "/")) roots++;
+            if (str_ieq(p->parts[i].mountpoint, "/home")) homes++;
             if (p->parts[i].fs == FS_SWAP) swaps++;
             if (p->parts[i].fs == FS_VFAT && str_ieq(p->parts[i].mountpoint, "/boot/efi")) esps++;
             if (p->parts[i].fs == FS_VFAT && !str_ieq(p->parts[i].mountpoint, "/boot/efi") &&
@@ -263,6 +264,24 @@ char *profile_validate(const LinguaProfile *p, bool uefi_firmware)
         if (roots > 1) return xasprintf("more than one root partition");
         if (swaps > 1) return xasprintf("more than one swap partition");
         if (esps > 1)  return xasprintf("more than one ESP");
+        if (homes > 1) return xasprintf("more than one /home partition");
+        if (p->separate_home && p->part_mode == PART_MODE_MANUAL && homes == 0)
+            return xasprintf("separateHome selected but the manual layout has no /home partition");
+        if (p->separate_home && p->part_mode != PART_MODE_MANUAL && homes > 0)
+            return xasprintf("separateHome is automatic in guided mode; remove the manual /home partition or switch to manual");
+    }
+
+    /* Storage-stacking rules (LUKS / LVM / btrfs subvolumes) */
+    if (p->encrypt && !p->luks_pass_set && p->part_mode != PART_MODE_MANUAL)
+        return xasprintf("LUKS encryption selected but no passphrase provided");
+    if (p->use_lvm && p->btrfs_subvols)
+        return xasprintf("LVM and btrfs subvolume layouts are mutually exclusive");
+    if (p->btrfs_subvols) {
+        for (size_t i = 0; i < p->n_parts; i++) {
+            if (str_ieq(p->parts[i].mountpoint, "/") && p->parts[i].fs != FS_BTRFS &&
+                p->part_mode == PART_MODE_MANUAL)
+                return xasprintf("btrfsSubvols needs the root filesystem to be btrfs");
+        }
     }
 
     /* NVIDIA rules */
@@ -355,6 +374,13 @@ JValue *profile_to_json(const LinguaProfile *p)
     json_obj_set_str(st, "mode", part_mode_str(p->part_mode));
     json_obj_set_str(st, "disk", p->target_disk);
     json_obj_set_bool(st, "luks", p->encrypt);
+    /* NOTE: the LUKS passphrase is deliberately NOT serialized here.
+     * It travels over the (root-owned) socket only; an exported profile
+     * keeps luks: true and the operator re-enters the passphrase when
+     * applying it. See docs/JSON-SPEC.md. */
+    json_obj_set_bool(st, "lvm", p->use_lvm);
+    json_obj_set_bool(st, "btrfsSubvols", p->btrfs_subvols);
+    json_obj_set_bool(st, "separateHome", p->separate_home);
     json_obj_set_bool(st, "swapEnabled", p->swap_enabled);
     json_obj_set_num(st, "swapMiB", (double)p->swap_mib);
     json_obj_set(st, "partitions", parts_to_json(p));
@@ -436,8 +462,14 @@ bool profile_from_json(LinguaProfile *p, const JValue *j, char **err)
     }
     snprintf(p->target_disk, sizeof p->target_disk, "%s", json_obj_get_str(st, "disk", ""));
     p->encrypt = json_obj_get_bool(st, "luks", false);
+    p->use_lvm = json_obj_get_bool(st, "lvm", false);
+    p->btrfs_subvols = json_obj_get_bool(st, "btrfsSubvols", false);
+    p->separate_home = json_obj_get_bool(st, "separateHome", false);
     p->swap_enabled = json_obj_get_bool(st, "swapEnabled", true);
     p->swap_mib = (uint64_t)json_obj_get_num(st, "swapMiB", 4096);
+    /* passphrase may arrive on the wire (socket) but never from a file */
+    memset(p->luks_passphrase, 0, sizeof p->luks_passphrase);
+    p->luks_pass_set = false;
     char *perr = NULL;
     parts_from_json(p, json_obj_get(st, "partitions"), &perr);
     if (perr) { if (err) *err = perr; return false; }

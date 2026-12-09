@@ -8,6 +8,10 @@
 
 CC       ?= gcc
 CFLAGS   ?= -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -D_GNU_SOURCE
+# header dependency tracking: without this, editing a .h leaves stale .o
+# files with a skewed struct ABI (bit us in phase 3: profile.h change made
+# disks.o read swap_enabled from the wrong offset — phantom test failures).
+DEPFLAGS  = -MMD -MP
 LDFLAGS  ?=
 LIBS      = -lcrypt
 
@@ -41,7 +45,11 @@ $(OBJS_DIR):
 
 $(OBJS_DIR)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(ALL_INC) -c $< -o $@
+	$(CC) $(CFLAGS) $(DEPFLAGS) $(ALL_INC) -c $< -o $@
+
+# pull in per-object header deps (-MMD -MP above)
+DEPS := $(shell find $(OBJS_DIR) -name '*.d' 2>/dev/null)
+-include $(DEPS)
 
 $(OBJS_DIR)/libcommon.a: $(patsubst %.c,$(OBJS_DIR)/%.o,$(COMMON_SRC))
 	ar rcs $@ $^
@@ -69,7 +77,7 @@ $(BIN)/lingua-gui-demo: $(OBJS_DIR)/gui/demo.o $(OBJS_DIR)/libcommon.a
 # the phase-2 GUI wizard (unprivileged X11/Xft client over the linguad socket)
 $(OBJS_DIR)/gui/%.o: gui/%.c
 	@mkdir -p $(OBJS_DIR)/gui
-	$(CC) $(CFLAGS) $(ALL_INC) $(X11_CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(DEPFLAGS) $(ALL_INC) $(X11_CFLAGS) -c $< -o $@
 
 $(BIN)/lingua-gui: $(patsubst %.c,$(OBJS_DIR)/%.o,$(GUI_SRC)) $(OBJS_DIR)/libcommon.a
 	@mkdir -p $(BIN)

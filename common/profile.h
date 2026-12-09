@@ -107,8 +107,12 @@ typedef struct {
     /* storage */
     PartMode part_mode;
     char     target_disk[64];   /* e.g. /dev/vda */
-    bool     encrypt;           /* LUKS1 (phase 1: plumbing done, UI marked beta) */
-    char     luks_passphrase_hash[256];
+    bool     encrypt;           /* LUKS1 on root (and /home if separate) */
+    char     luks_passphrase[256]; /* socket-only; NEVER written by to_json */
+    bool     luks_pass_set;
+    bool     use_lvm;            /* root on LVM (VG "lingua") */
+    bool     btrfs_subvols;      /* @/@home/@log/@snapshots layout */
+    bool     separate_home;      /* dedicated partition/LV for /home */
     bool     swap_enabled;
     uint64_t swap_mib;
     PartSpec parts[16];
