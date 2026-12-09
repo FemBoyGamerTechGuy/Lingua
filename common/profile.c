@@ -84,6 +84,15 @@ bool bootloader_from(const char *s, Bootloader *out)
     return false;
 }
 
+const char *esc_tool_str(EscTool t)
+{
+    switch (t) {
+    case ESC_SUDO: return "sudo";
+    case ESC_DOAS: return "doas";
+    default:       return "none";
+    }
+}
+
 const char *nv_driver_str(NvDriver d)
 {
     for (size_t i = 0; i < sizeof nv_drivers / sizeof nv_drivers[0]; i++)
@@ -158,6 +167,11 @@ void profile_defaults(LinguaProfile *p, const char *distro)
     p->nv_driver = NV_NONE;
     p->nv_modeset = true;
     p->install_firmware_updates = true;
+    /* privilege escalation: NO tool, NO privileges, password required —
+     * the safest defaults; anything else is the user's explicit choice */
+    p->esc_tool = ESC_NONE;
+    p->user_privileged = false;
+    p->esc_passwordless = false;
 
     /* Distro-aware defaults */
     if (str_ieq(p->distro, "arch")) {
@@ -296,6 +310,16 @@ char *profile_validate(const LinguaProfile *p, bool uefi_firmware)
         !str_ieq(p->distro, "debian") && !str_ieq(p->distro, "ubuntu"))
         return xasprintf("NVIDIA 390 legacy driver is only offered on Void, Debian and Ubuntu");
 
+    /* Privilege escalation rules (phase 4) */
+    if (p->esc_tool == ESC_NONE && (p->user_privileged || p->esc_passwordless))
+        return xasprintf("privilege.escalation tool is 'none' but the user is marked "
+                        "privileged/passwordless — pick sudo or doas first");
+    if (p->esc_passwordless && !p->user_privileged)
+        return xasprintf("passwordless escalation requires the user to be privileged");
+    if (p->esc_tool == ESC_DOAS && p->esc_passwordless && str_ieq(p->distro, "debian"))
+        return xasprintf("passwordless doas on Debian uses 'nopass' — supported, but "
+                        "double-check: this grants the user root without any password");
+
     /* Display manager sanity */
     if (p->desktop == DESKTOP_NONE && !str_ieq(p->display_manager, "none"))
         return xasprintf("display manager set to '%s' but no desktop selected", p->display_manager);
@@ -422,6 +446,12 @@ JValue *profile_to_json(const LinguaProfile *p)
     json_obj_set_str(misc, "devicePreset", p->device_preset);
     json_obj_set(j, "misc", misc);
 
+    JValue *pr = json_new_object();
+    json_obj_set_str(pr, "tool", esc_tool_str(p->esc_tool));
+    json_obj_set_bool(pr, "privilegedUser", p->user_privileged);
+    json_obj_set_bool(pr, "passwordless", p->esc_passwordless);
+    json_obj_set(j, "privilege", pr);
+
     return j;
 }
 
@@ -518,6 +548,18 @@ bool profile_from_json(LinguaProfile *p, const JValue *j, char **err)
     const JValue *misc = json_obj_get(j, "misc");
     snprintf(p->hostname, sizeof p->hostname, "%s", json_obj_get_str(misc, "hostname", "lingua-host"));
     p->ssh_enabled = json_obj_get_bool(misc, "ssh", false);
+    p->handheld_scaling = json_obj_get_bool(misc, "handheldScaling", false);
+    snprintf(p->device_preset, sizeof p->device_preset, "%s",
+             json_obj_get_str(misc, "devicePreset", ""));
+
+    /* privilege escalation (phase 4) — absent section = safe defaults */
+    const JValue *priv = json_obj_get(j, "privilege");
+    const char *tool = priv ? json_obj_get_str(priv, "tool", "none") : "none";
+    if (str_ieq(tool, "sudo"))      p->esc_tool = ESC_SUDO;
+    else if (str_ieq(tool, "doas")) p->esc_tool = ESC_DOAS;
+    else                            p->esc_tool = ESC_NONE;
+    p->user_privileged = priv ? json_obj_get_bool(priv, "privilegedUser", false) : false;
+    p->esc_passwordless = priv ? json_obj_get_bool(priv, "passwordless", false) : false;
 
     return true;
 }

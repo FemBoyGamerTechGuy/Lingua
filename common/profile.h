@@ -54,6 +54,14 @@ typedef enum {
     NV_NOUVEAU          /* free in-tree driver */
 } NvDriver;
 
+/* privilege escalation tool (phase 4) */
+typedef enum {
+    ESC_NONE = 0,      /* no sudo/doas: plain unprivileged user + root password
+                          (or nothing — the user's explicit choice) */
+    ESC_SUDO,
+    ESC_DOAS
+} EscTool;
+
 typedef enum {
     DESKTOP_NONE = 0,  /* server / TTY only */
     DESKTOP_GNOME,
@@ -67,6 +75,8 @@ typedef enum {
     DESKTOP_SWAY,
     DESKTOP_I3
 } DesktopId;
+
+const char *esc_tool_str(EscTool t);
 
 /* ---- one partition entry ---- */
 
@@ -148,6 +158,12 @@ typedef struct {
                                     small screens (writes Plasma kdeglobals
                                     ScaleFactor via the engines) */
     char     device_preset[32];   /* "" or steam-deck / generic-handheld */
+
+    /* privilege escalation (phase 4) */
+    EscTool  esc_tool;             /* none | sudo | doas (user's choice) */
+    bool     user_privileged;       /* wheel/sudo group membership */
+    bool     esc_passwordless;      /* NOPASSWD / persist — MUST be an explicit
+                                       opt-in, never a default (validated) */
 } LinguaProfile;
 
 /* Build a profile with safe defaults for a distro. */

@@ -14,6 +14,7 @@
 #include "../backend/catalog.h"
 #include "../backend/disks.h"
 #include "../backend/engines/engines.h"
+#include "../backend/privilege.h"
 #include "../backend/bootloader.h"
 #include "../backend/locale.h"
 #include "../backend/mirrors.h"
@@ -742,6 +743,146 @@ static void test_device_presets(void)
           "generic sets Plasma + scaling");
 }
 
+/* ------------------------------------------------------------------ privilege */
+
+static void test_privilege(void)
+{
+    LinguaProfile p;
+    profile_defaults(&p, "arch");
+    snprintf(p.password_hash, sizeof p.password_hash, "$6$test$hash");
+    snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+    char *err = NULL;
+
+    /* defaults are the safe ones */
+    CHECK(p.esc_tool == ESC_NONE && !p.user_privileged && !p.esc_passwordless,
+          "privilege defaults: none / unprivileged / with password");
+
+    /* 1. validation: passwordless without a tool is refused */
+    p.esc_passwordless = true;
+    char *v = profile_validate(&p, true);
+    CHECK(v != NULL && strstr(v, "tool is 'none'"),
+          "passwordless without tool refused (%s)", v ? v : "?");
+    free(v);
+
+    /* 2. passwordless without privileged refused */
+    p.esc_tool = ESC_SUDO;
+    v = profile_validate(&p, true);
+    CHECK(v != NULL && strstr(v, "requires the user to be privileged"),
+          "passwordless without privilege refused (%s)", v ? v : "?");
+    free(v);
+
+    /* 3. legit sudo + privileged + password = valid */
+    p.user_privileged = true; p.esc_passwordless = false;
+    v = profile_validate(&p, true);
+    CHECK(v == NULL, "sudo + privileged + password validates%s%s",
+          v ? " (" : "", v ? v : "");
+    free(v);
+
+    /* 4. JSON roundtrip keeps the choice */
+    JValue *j = profile_to_json(&p);
+    char *txt = json_write(j, true);
+    json_free(j);
+    const char *jerr = NULL;
+    j = json_parse(txt, &jerr);
+    LinguaProfile p2;
+    char *perr2 = NULL;
+    CHECK(profile_from_json(&p2, j, &perr2), "privilege JSON roundtrip (%s)",
+          perr2 ? perr2 : "");
+    CHECK(p2.esc_tool == ESC_SUDO && p2.user_privileged && !p2.esc_passwordless,
+          "privilege fields survive the roundtrip");
+    json_free(j);
+    free(txt);
+
+    /* 5. per-distro packages + groups */
+    CHECK(str_ieq(privilege_package("arch", ESC_SUDO), "sudo"), "arch sudo pkg");
+    CHECK(str_ieq(privilege_package("arch", ESC_DOAS), "opendoas"), "arch doas pkg");
+    CHECK(str_ieq(privilege_package("debian", ESC_DOAS), "doas"), "debian doas pkg");
+    CHECK(str_ieq(privilege_group("arch"), "wheel"), "arch group = wheel");
+    CHECK(str_ieq(privilege_group("debian"), "sudo"), "debian group = sudo");
+    CHECK(privilege_package("nixos", ESC_SUDO) == NULL, "nixos has no pkg (declarative)");
+
+    /* 6. sudoers text: with and without password */
+    char *sud = privilege_sudoers_text(&p);
+    CHECK(sud && strstr(sud, "%wheel ALL=(ALL:ALL) ALL"), "sudoers grants wheel");
+    CHECK(strstr(sud, "NOPASSWD") == NULL, "passworded by default");
+    free(sud);
+    p.esc_passwordless = true;
+    sud = privilege_sudoers_text(&p);
+    CHECK(sud && strstr(sud, "NOPASSWD: ALL"), "passwordless text when chosen");
+    free(sud);
+    p.esc_tool = ESC_NONE;
+    sud = privilege_sudoers_text(&p);
+    CHECK(sud == NULL, "no sudoers text without the tool");
+    free(sud);
+
+    /* 7. doas text */
+    p.esc_tool = ESC_DOAS; p.esc_passwordless = false;
+    char *dt = privilege_doas_text(&p);
+    CHECK(dt && strstr(dt, "permit :wheel"), "doas permits wheel");
+    p.esc_passwordless = true;
+    free(dt);
+    dt = privilege_doas_text(&p);
+    CHECK(dt && strstr(dt, "permit nopass :wheel"), "doas nopass when chosen");
+    free(dt);
+
+    /* 8. REAL visudo -c validation of both generated snippets (host has visudo) */
+    p.esc_tool = ESC_SUDO; p.esc_passwordless = false;
+    sud = privilege_sudoers_text(&p);
+    char *tmp = xasprintf("/tmp/lingua-sudoers-test-%d", (int)getpid());
+    CHECK(write_file_atomic(tmp, sud, strlen(sud)) == 0, "test sudoers written");
+    {
+        char *out = NULL;
+        Argv a;
+        argv_init(&a, "visudo", "-c", "-f", tmp, NULL);
+        int rc = run_argv(a.v, &out);
+        argv_free(&a);
+        CHECK(rc == 0, "generated sudoers PASSES real visudo -c (%s)",
+              out ? out : "");
+        free(out);
+    }
+    p.esc_passwordless = true;
+    free(sud);
+    sud = privilege_sudoers_text(&p);
+    write_file_atomic(tmp, sud, strlen(sud));
+    {
+        char *out = NULL;
+        Argv a;
+        argv_init(&a, "visudo", "-c", "-f", tmp, NULL);
+        int rc = run_argv(a.v, &out);
+        argv_free(&a);
+        CHECK(rc == 0, "passwordless sudoers PASSES real visudo -c (%s)",
+              out ? out : "");
+        free(out);
+    }
+    unlink(tmp);
+    free(tmp);
+    free(sud);
+
+    /* 9. a BROKEN snippet must fail visudo (guards the validation path) */
+    {
+        char *tmp2 = xasprintf("/tmp/lingua-sudoers-bad-%d", (int)getpid());
+        write_file_atomic(tmp2, "this is not sudoers\n", 18);
+        Argv a;
+        argv_init(&a, "visudo", "-c", "-f", tmp2, NULL);
+        int rc = run_argv(a.v, NULL);
+        argv_free(&a);
+        CHECK(rc != 0, "garbage sudoers FAILS visudo (validator is real)");
+        unlink(tmp2);
+        free(tmp2);
+    }
+
+    /* 10. NixOS render */
+    memset(&p, 0, sizeof p);
+    profile_defaults(&p, "nixos");
+    snprintf(p.username, sizeof p.username, "alice");
+    p.esc_tool = ESC_SUDO; p.user_privileged = true; p.esc_passwordless = true;
+    char *nx = privilege_nix_text(&p);
+    CHECK(nx && strstr(nx, "security.sudo.enable = true;"), "nix sudo enabled");
+    CHECK(strstr(nx, "wheelNeedsPassword = false;"), "nix passwordless rendered");
+    CHECK(strstr(nx, "users.users.alice.extraGroups"), "nix user groups");
+    free(nx);
+}
+
 /* ------------------------------------------------------------------ worldmap */
 
 static void test_worldmap(void)
@@ -821,6 +962,7 @@ int main(void)
     test_mirrors();
     test_firstboot_content();
     test_device_presets();
+    test_privilege();
     test_worldmap();
 
     printf("\n%d tests, %d failures\n", tests_run, tests_failed);
