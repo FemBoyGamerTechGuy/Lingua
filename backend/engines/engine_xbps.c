@@ -10,6 +10,7 @@
  *   kernel + NVIDIA -> DE -> config (Void uses runit; services via ln)
  */
 #include "engines.h"
+#include "../privilege.h"
 #include "../../common/lingua.h"
 #include "../locale.h"
 #include "../../common/log.h"
@@ -132,6 +133,8 @@ bool engine_xbps_install(const LinguaProfile *p, const Disk *disk, char **err)
     argv_init(&dr, "xbps-reconfigure", "-f", "linux", NULL);
     chroot_run(LINGUA_TARGET, dr.v, NULL);
     argv_free(&dr);
+
+    if (!privilege_apply_chroot(p, err)) return false;
 
     LOG_STEP("Void Linux install completed");
     return true;
