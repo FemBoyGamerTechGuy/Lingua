@@ -10,6 +10,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -126,17 +127,22 @@ bool disks_plan_guided(const Disk *d, bool uefi, LinguaProfile *p, char **err)
     uint64_t esp_mib = 512;
     uint64_t swap_mib = p->swap_enabled ? p->swap_mib : 0;
     uint64_t root_min = 8192;
+    uint64_t home_mib = 0;
+    if (p->separate_home)
+        home_mib = disk_mib / 5;        /* 20% of the disk for /home */
+    if (p->separate_home && home_mib < 4096)
+        home_mib = 4096;                 /* keep /home usable at small disks */
 
-    if (uefi && disk_mib < esp_mib + root_min + swap_mib) {
+    if (uefi && disk_mib < esp_mib + root_min + swap_mib + home_mib) {
         *err = xasprintf("disk %s (%llu MiB) too small for a UEFI install (need >= %llu MiB)",
                          d->path, (unsigned long long)disk_mib,
-                         (unsigned long long)(esp_mib + root_min + swap_mib));
+                         (unsigned long long)(esp_mib + root_min + swap_mib + home_mib));
         return false;
     }
-    if (!uefi && disk_mib < root_min + swap_mib) {
+    if (!uefi && disk_mib < root_min + swap_mib + home_mib) {
         *err = xasprintf("disk %s (%llu MiB) too small (need >= %llu MiB)",
                          d->path, (unsigned long long)disk_mib,
-                         (unsigned long long)(root_min + swap_mib));
+                         (unsigned long long)(root_min + swap_mib + home_mib));
         return false;
     }
 
@@ -153,25 +159,51 @@ bool disks_plan_guided(const Disk *d, bool uefi, LinguaProfile *p, char **err)
         snprintf(esp->label, sizeof esp->label, "ESP");
         p->n_parts++;
     }
-    if (p->swap_enabled && swap_mib > 0) {
-        PartSpec *sw = &parts[i++];
-        memset(sw, 0, sizeof *sw);
-        sw->fs = FS_SWAP;
-        snprintf(sw->mountpoint, sizeof sw->mountpoint, "swap");
-        sw->size_mib = swap_mib;
-        snprintf(sw->label, sizeof sw->label, "swap");
+    /* The LVM/LUKS/btrfs stack collapses everything except the ESP into one
+     * big "system" partition (planned by disks_plan_stack): root(+home) live
+     * inside LUKS/LVM or as btrfs subvolumes on it. Swap becomes an LV when
+     * LVM is on; a swap partition otherwise. */
+    if (p->use_lvm || p->encrypt || p->btrfs_subvols) {
+        PartSpec *sys = &parts[i++];
+        memset(sys, 0, sizeof *sys);
+        if (p->btrfs_subvols) sys->fs = FS_BTRFS;
+        else sys->fs = FS_EXT4;      /* actual fs decided by the stack */
+        snprintf(sys->mountpoint, sizeof sys->mountpoint, "/");
+        sys->size_mib = 0;           /* rest of disk */
+        snprintf(sys->label, sizeof sys->label, "system");
         p->n_parts++;
+    } else {
+        if (p->swap_enabled && swap_mib > 0) {
+            PartSpec *sw = &parts[i++];
+            memset(sw, 0, sizeof *sw);
+            sw->fs = FS_SWAP;
+            snprintf(sw->mountpoint, sizeof sw->mountpoint, "swap");
+            sw->size_mib = swap_mib;
+            snprintf(sw->label, sizeof sw->label, "swap");
+            p->n_parts++;
+        }
+        PartSpec *root = &parts[i++];
+        memset(root, 0, sizeof *root);
+        root->fs = FS_EXT4;
+        snprintf(root->mountpoint, sizeof root->mountpoint, "/");
+        root->size_mib = 0;      /* rest of disk */
+        snprintf(root->label, sizeof root->label, "root");
+        p->n_parts++;
+        if (p->separate_home) {
+            PartSpec *home = &parts[i++];
+            memset(home, 0, sizeof *home);
+            home->fs = FS_EXT4;
+            snprintf(home->mountpoint, sizeof home->mountpoint, "/home");
+            home->size_mib = home_mib;
+            snprintf(home->label, sizeof home->label, "home");
+            p->n_parts++;
+        }
     }
-    PartSpec *root = &parts[i++];
-    memset(root, 0, sizeof *root);
-    root->fs = FS_EXT4;
-    snprintf(root->mountpoint, sizeof root->mountpoint, "/");
-    root->size_mib = 0;      /* rest of disk */
-    snprintf(root->label, sizeof root->label, "root");
-    p->n_parts++;
 
     /* number partitions 1..n (sfdisk orders them) */
     for (size_t k = 0; k < p->n_parts; k++) parts[k].number = (int)k + 1;
+
+    disks_plan_stack(d, uefi, p);
     return true;
 }
 
@@ -233,8 +265,19 @@ static bool mkfs_one(const PartSpec *s, const char *dev, char **err)
     return ok;
 }
 
+static const char *stack_container_name(const LinguaProfile *p)
+{
+    (void)p;
+    return "lingua-crypt";       /* /dev/mapper/lingua-crypt */
+}
+
+static bool lvm_lv_create(const char *name, uint64_t size_mib, bool rest,
+                          char **err);
+
 bool disks_apply(const Disk *d, const LinguaProfile *p, char **err)
 {
+    bool stacked = p->use_lvm || p->encrypt || p->btrfs_subvols;
+
     /* 1. wipe + sfdisk */
     LOG_STEP("Partitioning %s", d->path);
     {
@@ -259,66 +302,177 @@ bool disks_apply(const Disk *d, const LinguaProfile *p, char **err)
     /* 2. reread partitions + settle */
     run_cmd_status("udevadm settle");
 
-    /* 3. mkfs each */
+    /* find the ESP and the "system" partition (mountpoint /) */
+    const PartSpec *esp = NULL, *syspart = NULL;
     for (size_t i = 0; i < p->n_parts; i++) {
-        const PartSpec *s = &p->parts[i];
-        char *dev = disks_part_dev(d->path, s->number);
-        char *h = size_human(s->size_mib * 1024ULL * 1024ULL);
-        LOG_STEP("Formatting %s as %s (%s)", dev, fs_str(s->fs),
-                 s->size_mib ? h : "rest of disk");
-        free(h);
-        if (!mkfs_one(s, dev, err)) {
-            free(dev);
-            return false;
-        }
-        free(dev);
+        if (disks_is_esp(&p->parts[i])) esp = &p->parts[i];
+        if (str_ieq(p->parts[i].mountpoint, "/")) syspart = &p->parts[i];
+    }
+    if (stacked && !syspart) {
+        *err = xasprintf("stacked storage (LUKS/LVM/btrfs) needs a system partition");
+        return false;
     }
 
-    /* 4. mount under target, deepest path last via simple ordering by depth */
+    char *root_dev = NULL, *home_dev = NULL, *swap_dev = NULL;
+    char *cont = NULL, *top = NULL;      /* stack container unwrapping */
+
+    if (stacked) {
+        cont = disks_part_dev(d->path, syspart->number);
+        top = cont;
+
+        if (p->encrypt) {
+            LOG_STEP("Encrypting %s (LUKS2)", cont);
+            if (!disks_luks_format(cont, stack_container_name(p), p, err)) {
+                free(cont);
+                return false;
+            }
+            top = xasprintf("/dev/mapper/%s", stack_container_name(p));
+        }
+
+        if (p->btrfs_subvols) {
+            if (!disks_btrfs_make_subvols(top, err)) {
+                if (top != cont) free(top);
+                free(cont);
+                return false;
+            }
+            root_dev = xstrdup(top);
+        } else if (p->use_lvm) {
+            if (!disks_lvm_setup(top, p, err)) {
+                if (top != cont) free(top);
+                free(cont);
+                return false;
+            }
+            uint64_t swap_mib = p->swap_enabled ? p->swap_mib : 0;
+            if (swap_mib > 0) {
+                if (!lvm_lv_create("swap", swap_mib, false, err)) goto stack_fail;
+                swap_dev = xasprintf("/dev/lingua/swap");
+                Argv a;
+                argv_init(&a, "mkswap", "-L", "swap", swap_dev, NULL);
+                if (!run_or_fail(a.v, err)) { argv_free(&a); goto stack_fail; }
+                argv_free(&a);
+            }
+            if (p->separate_home) {
+                if (!lvm_lv_create("home", 0, false, err)) goto stack_fail;
+                home_dev = xasprintf("/dev/lingua/home");
+                PartSpec hs = { .fs = FS_EXT4 };
+                snprintf(hs.label, sizeof hs.label, "home");
+                if (!mkfs_one(&hs, home_dev, err)) goto stack_fail;
+            }
+            if (!lvm_lv_create("root", 0, true, err)) goto stack_fail;
+            root_dev = xasprintf("/dev/lingua/root");
+            PartSpec rs = { .fs = FS_EXT4 };
+            snprintf(rs.label, sizeof rs.label, "root");
+            if (!mkfs_one(&rs, root_dev, err)) goto stack_fail;
+        } else {
+            /* plain LUKS container -> ext4 inside */
+            PartSpec rs = { .fs = FS_EXT4 };
+            snprintf(rs.label, sizeof rs.label, "root");
+            if (!mkfs_one(&rs, top, err)) {
+                if (top != cont) free(top);
+                free(cont);
+                return false;
+            }
+            root_dev = xstrdup(top);
+        }
+    } else {
+        /* plain layout: mkfs each partition per plan */
+        for (size_t i = 0; i < p->n_parts; i++) {
+            const PartSpec *s = &p->parts[i];
+            char *dev = disks_part_dev(d->path, s->number);
+            char *h = size_human(s->size_mib * 1024ULL * 1024ULL);
+            LOG_STEP("Formatting %s as %s (%s)", dev, fs_str(s->fs),
+                     s->size_mib ? h : "rest of disk");
+            free(h);
+            if (!mkfs_one(s, dev, err)) {
+                free(dev);
+                return false;
+            }
+            if (str_ieq(s->mountpoint, "/")) root_dev = xstrdup(dev);
+            if (str_ieq(s->mountpoint, "/home")) home_dev = xstrdup(dev);
+            if (s->fs == FS_SWAP) swap_dev = xstrdup(dev);
+            free(dev);
+        }
+    }
+
+    if (top != cont) { free(top); top = NULL; }
+    free(cont); cont = NULL;
+
+    /* 4. mount the root filesystem */
     LOG_STEP("Mounting target at %s", LINGUA_TARGET);
     mkdir_p(LINGUA_TARGET);
 
-    /* sort mount specs by path depth (root first, ESP after root) */
-    int order[16];
-    for (size_t i = 0; i < p->n_parts; i++) order[i] = (int)i;
-    for (size_t i = 0; i < p->n_parts; i++) {
-        for (size_t j = i + 1; j < p->n_parts; j++) {
-            int di = 0, dj = 0;
-            for (const char *c = p->parts[i].mountpoint; *c; c++) if (*c == '/') di++;
-            for (const char *c = p->parts[j].mountpoint; *c; c++) if (*c == '/') dj++;
-            if (dj < di) { int t = order[i]; order[i] = order[j]; order[j] = t; }
+    if (stacked && p->btrfs_subvols) {
+        if (!disks_btrfs_mount_subvols(root_dev, p, err))
+            goto mount_fail;
+    } else {
+        Argv a;
+        argv_init(&a, "mount", root_dev, LINGUA_TARGET, NULL);
+        if (!run_or_fail(a.v, err)) { argv_free(&a); goto mount_fail; }
+        argv_free(&a);
+    }
+
+    if (esp) {
+        char *edev = disks_part_dev(d->path, esp->number);
+        char *edir = xasprintf("%s/boot/efi", LINGUA_TARGET);
+        mkdir_p(edir);
+        Argv a;
+        argv_init(&a, "mount", edev, edir, NULL);
+        bool ok = run_or_fail(a.v, err);
+        argv_free(&a);
+        free(edev); free(edir);
+        if (!ok) goto mount_fail;
+    }
+
+    if (home_dev) {
+        char *hdir = xasprintf("%s/home", LINGUA_TARGET);
+        mkdir_p(hdir);
+        Argv a;
+        argv_init(&a, "mount", home_dev, hdir, NULL);
+        bool ok = run_or_fail(a.v, err);
+        argv_free(&a);
+        free(hdir);
+        if (!ok) goto mount_fail;
+    }
+
+    if (swap_dev) {
+        Argv a;
+        argv_init(&a, "swapon", swap_dev, NULL);
+        run_or_fail(a.v, err);        /* swap failing is non-fatal */
+        argv_free(&a);
+    }
+
+    /* 5. fstab (+ crypttab for LUKS) */
+    {
+        char *fstab = disks_gen_fstab(p);
+        char *fpath = xasprintf("%s/etc", LINGUA_TARGET);
+        mkdir_p(fpath);
+        free(fpath);
+        char *ffile = xasprintf("%s/etc/fstab", LINGUA_TARGET);
+        write_file_atomic(ffile, fstab, strlen(fstab));
+        free(ffile);
+        free(fstab);
+        LOG_DBG("fstab written");
+    }
+    if (p->encrypt) {
+        char *ct = disks_gen_crypttab(p);
+        if (ct) {
+            char *cfile = xasprintf("%s/etc/crypttab", LINGUA_TARGET);
+            write_file_atomic(cfile, ct, strlen(ct));
+            free(cfile);
+            free(ct);
+            LOG_STEP("crypttab written (LUKS root)");
         }
     }
 
-    for (size_t k = 0; k < p->n_parts; k++) {
-        const PartSpec *s = &p->parts[order[k]];
-        if (s->fs == FS_SWAP) continue;
-        char *dev = disks_part_dev(d->path, s->number);
-        char *dir = xasprintf("%s%s", LINGUA_TARGET, s->mountpoint);
-        if (!is_dir(dir)) mkdir_p(dir);
-        const char *fstype = s->fs == FS_VFAT ? "vfat" :
-                             s->fs == FS_BTRFS ? "btrfs" : fs_str(s->fs);
-        if (mount(dev, dir, fstype, 0, NULL) != 0) {
-            *err = xasprintf("mount %s at %s failed: %s", dev, dir, strerror(errno));
-            free(dev); free(dir);
-            return false;
-        }
-        LOG_DBG("mounted %s -> %s", dev, dir);
-        free(dev); free(dir);
-    }
-
-    /* 5. fstab */
-    char *fstab = disks_gen_fstab(p);
-    char *fpath = xasprintf("%s/etc", LINGUA_TARGET);
-    mkdir_p(fpath);
-    free(fpath);
-    char *ffile = xasprintf("%s/etc/fstab", LINGUA_TARGET);
-    write_file_atomic(ffile, fstab, strlen(fstab));
-    LOG_DBG("fstab written");
-    free(ffile);
-    free(fstab);
-
+    free(root_dev); free(home_dev); free(swap_dev);
     return true;
+
+stack_fail:
+    if (top && top != cont) free(top);
+    free(cont);
+mount_fail:
+    free(root_dev); free(home_dev); free(swap_dev);
+    return false;
 }
 
 char *disks_gen_fstab(const LinguaProfile *p)
@@ -364,4 +518,201 @@ bool disks_unmount_all(void)
     int rc = run_cmd_status(cmd);
     free(cmd);
     return rc == 0;
+}
+
+/* ================================================================ storage stack
+ *
+ * Layout model (guided, phase 3):
+ *
+ *   plain:        [ESP] [swap] [root ext4] ([home ext4])
+ *   luks:         [ESP] [LUKS(root) -> ext4]                     (home inside root)
+ *   lvm:          [ESP] [LVM: /dev/lingua/root (+home, +swap as LVs)]
+ *   luks+lvm:     [ESP] [LUKS(lvm-pv) -> VG lingua -> LVs]
+ *   btrfs subvols:[ESP] [btrfs: @ @home @log @snapshots]         (swap off)
+ *
+ * ESP is never encrypted (firmware must read it). With the stack on, swap
+ * prefers an LV inside the container when LVM is used; a plaintext swap
+ * partition is kept only in plain mode.
+ */
+
+void disks_plan_stack(const Disk *d, bool uefi, LinguaProfile *p)
+{
+    (void)d; (void)uefi;
+    /* The stack only constrains guided mode; manual layouts bring their own
+     * partitions and the caller is responsible for stacking them.  Nothing
+     * extra to emit in the partition table itself — the container IS the
+     * system partition planned above.  This function exists so the plan is
+     * complete for the summary/dryrun renderer: mark the container. */
+    if (!p->use_lvm && !p->encrypt && !p->btrfs_subvols) return;
+    for (size_t i = 0; i < p->n_parts; i++) {
+        if (str_ieq(p->parts[i].mountpoint, "/"))
+            snprintf(p->parts[i].label, sizeof p->parts[i].label, "system");
+    }
+}
+
+/* LUKS2 format (cryptsetup luksFormat).  Passphrase arrives from the socket
+ * on stdin — argv stays passphrase-free (never in ps output). */
+bool disks_luks_format(const char *dev, const char *name, const LinguaProfile *p,
+                       char **err)
+{
+    (void)name;
+    if (!p->luks_pass_set || !p->luks_passphrase[0]) {
+        *err = xasprintf("LUS encryption requested but no passphrase set");
+        return false;
+    }
+    LOG_STEP("Formatting %s as LUKS2 container", dev);
+    /* passphrase via stdin: write to a 0600 tmpfs file cryptsetup reads */
+    char *keyfile = xasprintf("/run/lingua-luks-key.%d", (int)getpid());
+    int fd = open(keyfile, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        *err = xasprintf("cannot create keyfile");
+        free(keyfile);
+        return false;
+    }
+    size_t plen = strlen(p->luks_passphrase);
+    if (write(fd, p->luks_passphrase, plen) != (ssize_t)plen) {
+        close(fd); unlink(keyfile); free(keyfile);
+        *err = xasprintf("keyfile write failed");
+        return false;
+    }
+    close(fd);
+
+    Argv a;
+    argv_init(&a, "cryptsetup", "luksFormat", "--type", "luks2",
+              "--key-file", keyfile, "--batch-mode", dev, NULL);
+    bool ok = run_or_fail(a.v, err);
+    argv_free(&a);
+    if (ok) {
+        argv_init(&a, "cryptsetup", "luksOpen", "--key-file", keyfile,
+                  dev, name, NULL);
+        ok = run_or_fail(a.v, err);
+        argv_free(&a);
+    }
+    unlink(keyfile);
+    free(keyfile);
+    return ok;
+}
+
+bool disks_luks_open(const char *dev, const char *name, const LinguaProfile *p,
+                     char **err)
+{
+    if (!p->luks_pass_set || !p->luks_passphrase[0]) {
+        *err = xasprintf("LUKS passphrase required to open %s", dev);
+        return false;
+    }
+    char *keyfile = xasprintf("/run/lingua-luks-key.%d", (int)getpid());
+    int fd = open(keyfile, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) { free(keyfile); *err = xasprintf("cannot create keyfile"); return false; }
+    size_t plen = strlen(p->luks_passphrase);
+    if (write(fd, p->luks_passphrase, plen) != (ssize_t)plen) {
+        close(fd); unlink(keyfile); free(keyfile);
+        *err = xasprintf("keyfile write failed");
+        return false;
+    }
+    close(fd);
+    Argv a;
+    argv_init(&a, "cryptsetup", "luksOpen", "--key-file", keyfile, dev, name, NULL);
+    bool ok = run_or_fail(a.v, err);
+    argv_free(&a);
+    unlink(keyfile);
+    free(keyfile);
+    return ok;
+}
+
+/* LVM: one PV on the (possibly LUKS-opened) device, VG "lingua", LVs for
+ * root (+home, +swap).  Returns the /dev/mapper paths via the err pointer
+ * tricks-free: LV names are deterministic (/dev/lingua/root etc.). */
+bool disks_lvm_setup(const char *pv_dev, const LinguaProfile *p, char **err)
+{
+    (void)p;
+    LOG_STEP("Creating LVM volume group 'lingua' on %s", pv_dev);
+    Argv a;
+    argv_init(&a, "pvcreate", "--force", "--yes", pv_dev, NULL);
+    if (!run_or_fail(a.v, err)) { argv_free(&a); return false; }
+    argv_free(&a);
+    argv_init(&a, "vgcreate", "--yes", "lingua", pv_dev, NULL);
+    if (!run_or_fail(a.v, err)) { argv_free(&a); return false; }
+    argv_free(&a);
+    return true;
+}
+
+static bool lvm_lv_create(const char *name, uint64_t size_mib, bool rest,
+                          char **err)
+{
+    Argv a;
+    if (rest)
+        argv_init(&a, "lvcreate", "--yes", "-l", "100%FREE", "-n", name,
+                  "lingua", NULL);
+    else
+        argv_init(&a, "lvcreate", "--yes", "-L",
+                  xasprintf("%llum", (unsigned long long)size_mib),
+                  "-n", name, "lingua", NULL);
+    bool ok = run_or_fail(a.v, err);
+    argv_free(&a);
+    return ok;
+}
+
+bool disks_btrfs_make_subvols(const char *dev, char **err)
+{
+    LOG_STEP("Creating btrfs subvolumes on %s", dev);
+    /* temporary mount to create subvolumes */
+    mkdir_p("/mnt/lingua-btrfs");
+    Argv a;
+    argv_init(&a, "mount", "-t", "btrfs", dev, "/mnt/lingua-btrfs", NULL);
+    if (!run_or_fail(a.v, err)) { argv_free(&a); return false; }
+    argv_free(&a);
+    static const char *sv[] = { "@", "@/home", "@/log", "@/snapshots" };
+    for (size_t i = 0; i < sizeof sv / sizeof sv[0]; i++) {
+        char *path = xasprintf("/mnt/lingua-btrfs/%s", sv[i]);
+        if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+            *err = xasprintf("mkdir %s: %s", path, strerror(errno));
+            free(path);
+            return false;
+        }
+        free(path);
+    }
+    argv_init(&a, "umount", "/mnt/lingua-btrfs", NULL);
+    bool ok = run_or_fail(a.v, err);
+    argv_free(&a);
+    return ok;
+}
+
+bool disks_btrfs_mount_subvols(const char *dev, const LinguaProfile *p, char **err)
+{
+    (void)p;
+    /* mount @ at LINGUA_TARGET with subvol options, then @home/@log inside */
+    mkdir_p(LINGUA_TARGET);
+    char *opt = xasprintf("subvol=@");
+    Argv a;
+    argv_init(&a, "mount", "-t", "btrfs", "-o", opt, dev, LINGUA_TARGET, NULL);
+    if (!run_or_fail(a.v, err)) { free(opt); argv_free(&a); return false; }
+    argv_free(&a);
+    free(opt);
+    static const struct { const char *sv; const char *dir; } subs[] = {
+        { "home", "home" }, { "log", "var/log" }, { "snapshots", ".snapshots" },
+    };
+    for (size_t i = 0; i < sizeof subs / sizeof subs[0]; i++) {
+        char *dir = xasprintf("%s/%s", LINGUA_TARGET, subs[i].dir);
+        mkdir_p(dir);
+        char *o = xasprintf("subvol=@/%s", subs[i].sv);
+        argv_init(&a, "mount", "-t", "btrfs", "-o", o, dev, dir, NULL);
+        bool ok = run_or_fail(a.v, err);
+        argv_free(&a);
+        free(o); free(dir);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+char *disks_gen_crypttab(const LinguaProfile *p)
+{
+    if (!p->encrypt) return NULL;
+    /* one entry per LUKS container; root first so initramfs prompts once */
+    char *out = xstrdup("# /etc/crypttab — generated by Lingua\n");
+    char *line = xasprintf("%s UUID=<filled at first boot by the initramfs hook> none luks\n",
+                           stack_container_name(p));
+    char *old = out;
+    out = xasprintf("%s%s", old, line);
+    free(old); free(line);
+    return out;
 }

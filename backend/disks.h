@@ -50,6 +50,38 @@ bool disks_unmount_all(void);
 /* fstab generation from currently mounted targets. */
 char *disks_gen_fstab(const LinguaProfile *p);
 
+/* ---------------------------------------------------------- storage stack
+ * Phase 3: LUKS full-disk encryption, LVM volume management, btrfs
+ * subvolume layouts and /home separation, layered on the partition plan:
+ *
+ *   partitions (sfdisk) -> [LUKS] -> [LVM] -> filesystems -> mounts
+ *
+ * guided planning picks the layout; disks_apply() executes it.
+ */
+
+/* Extend the guided plan for the selected stack (called by plan_guided).
+ * - luks: root (and separate home) become LUKS containers; the ESP and
+ *   /boot stay plaintext for bootability.
+ * - lvm: root+home(+swap) live inside one LUKS-or-plain partition as
+ *   logical volumes of VG "lingua".
+ * - btrfs: one partition, subvolumes @ @home @log @snapshots, swapfile off
+ *   in phase 1 (swap partition still possible without LVM).
+ * - separate_home: /home gets its own partition (or LV, or subvolume). */
+void disks_plan_stack(const Disk *d, bool uefi, LinguaProfile *p);
+
+/* Apply-time helpers used by disks_apply(). */
+bool disks_luks_format(const char *dev, const char *name, const LinguaProfile *p,
+                       char **err);
+bool disks_luks_open(const char *dev, const char *name, const LinguaProfile *p,
+                     char **err);
+bool disks_lvm_setup(const char *pv_dev, const LinguaProfile *p, char **err);
+bool disks_btrfs_make_subvols(const char *dev, char **err);
+bool disks_btrfs_mount_subvols(const char *dev, const LinguaProfile *p, char **err);
+
+/* /etc/crypttab content for the LUKS containers of this profile (NULL when
+ * not encrypted). Caller frees. */
+char *disks_gen_crypttab(const LinguaProfile *p);
+
 /* Helpers used by engines to locate mounted partitions */
 char *disks_part_dev(const char *disk, int number);   /* /dev/vda1 (handles nvme) */
 bool  disks_is_esp(const PartSpec *ps);

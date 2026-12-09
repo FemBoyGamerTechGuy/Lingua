@@ -482,6 +482,143 @@ static void test_wifi_parse(void)
 }
 
 
+/* ------------------------------------------------------------------ storage stack (phase 3) */
+
+static void test_storage_stack(void)
+{
+    /* 1. LUKS-only guided plan: ESP + system container (UEFI) */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "debian");
+        snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+        snprintf(p.username, sizeof p.username, "alice");
+        snprintf(p.password_hash, sizeof p.password_hash, "$6$test$hash");
+        snprintf(p.luks_passphrase, sizeof p.luks_passphrase, "diskpass123");
+        p.luks_pass_set = true;
+        p.encrypt = true;
+        Disk d = { .path = "/dev/vda", .size_bytes = 40ULL * 1024 * 1024 * 1024 };
+        char *err = NULL;
+        CHECK(disks_plan_guided(&d, true, &p, &err), "luks plan ok (%s)", err ? err : "?");
+        CHECK(p.n_parts == 2, "luks guided = ESP + container (got %zu)", p.n_parts);
+        CHECK(disks_is_esp(&p.parts[0]), "ESP first");
+        CHECK(str_ieq(p.parts[1].mountpoint, "/"), "container is /");
+        char *v = profile_validate(&p, true);
+        CHECK(v == NULL, "luks plan validates%s%s", v ? " (" : "", v ? v : "");
+        free(v);
+    }
+
+    /* 2. LUKS without passphrase must be refused */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "debian");
+        snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+        snprintf(p.username, sizeof p.username, "alice");
+        snprintf(p.password_hash, sizeof p.password_hash, "$6$test$hash");
+        p.encrypt = true;       /* no passphrase */
+        Disk d = { .path = "/dev/vda", .size_bytes = 40ULL * 1024 * 1024 * 1024 };
+        char *err = NULL;
+        disks_plan_guided(&d, true, &p, &err);
+        char *v = profile_validate(&p, true);
+        CHECK(v != NULL && strstr(v, "passphrase"), "luks without passphrase refused (%s)", v ? v : "?");
+        free(v);
+    }
+
+    /* 3. LVM plan with swap + home: one container partition */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "arch");
+        snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+        snprintf(p.username, sizeof p.username, "alice");
+        snprintf(p.password_hash, sizeof p.password_hash, "$6$test$hash");
+        p.use_lvm = true;
+        p.separate_home = true;
+        Disk d = { .path = "/dev/vda", .size_bytes = 80ULL * 1024 * 1024 * 1024 };
+        char *err = NULL;
+        CHECK(disks_plan_guided(&d, true, &p, &err), "lvm plan ok (%s)", err ? err : "?");
+        CHECK(p.n_parts == 2, "lvm guided = ESP + container (got %zu)", p.n_parts);
+        char *v = profile_validate(&p, true);
+        CHECK(v == NULL, "lvm+home plan validates%s%s", v ? " (" : "", v ? v : "");
+        free(v);
+    }
+
+    /* 4. LVM and btrfs subvols are mutually exclusive */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "arch");
+        snprintf(p.username, sizeof p.username, "alice");
+        snprintf(p.password_hash, sizeof p.password_hash, "$6$test$hash");
+        snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+        p.use_lvm = true;
+        p.btrfs_subvols = true;
+        char *v = profile_validate(&p, true);
+        CHECK(v != NULL && strstr(v, "mutually exclusive"),
+              "lvm+btrfs refused (%s)", v ? v : "?");
+        free(v);
+    }
+
+    /* 5. btrfs subvol plan: container is btrfs */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "fedora");
+        snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+        snprintf(p.username, sizeof p.username, "alice");
+        snprintf(p.password_hash, sizeof p.password_hash, "$6$test$hash");
+        p.btrfs_subvols = true;
+        Disk d = { .path = "/dev/vda", .size_bytes = 60ULL * 1024 * 1024 * 1024 };
+        char *err = NULL;
+        CHECK(disks_plan_guided(&d, true, &p, &err), "btrfs plan ok (%s)", err ? err : "?");
+        CHECK(p.parts[1].fs == FS_BTRFS, "container fs is btrfs");
+        char *v = profile_validate(&p, true);
+        CHECK(v == NULL, "btrfs plan validates%s%s", v ? " (" : "", v ? v : "");
+        free(v);
+    }
+
+    /* 6. plain + separate home: 4 partitions incl. home */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "debian");
+        snprintf(p.target_disk, sizeof p.target_disk, "/dev/vda");
+        snprintf(p.username, sizeof p.username, "alice");
+        p.separate_home = true;
+        Disk d = { .path = "/dev/vda", .size_bytes = 100ULL * 1024 * 1024 * 1024 };
+        char *err = NULL;
+        CHECK(disks_plan_guided(&d, true, &p, &err), "home plan ok (%s)", err ? err : "?");
+        CHECK(p.n_parts == 4, "plain+home = ESP+swap+root+home (got %zu)", p.n_parts);
+        bool has_home = false;
+        for (size_t i = 0; i < p.n_parts; i++)
+            if (str_ieq(p.parts[i].mountpoint, "/home")) has_home = true;
+        CHECK(has_home, "/home partition present");
+        CHECK(disks_plan_guided(&d, true, &p, &err), "home plan size ok");
+    }
+
+    /* 7. to_json never leaks the LUKS passphrase */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "debian");
+        snprintf(p.luks_passphrase, sizeof p.luks_passphrase, "TOPSECRET-pass");
+        p.luks_pass_set = true;
+        p.encrypt = true;
+        JValue *j = profile_to_json(&p);
+        char *text = json_write(j, true);
+        CHECK(strstr(text, "TOPSECRET-pass") == NULL, "passphrase not in exported JSON");
+        CHECK(strstr(text, "\"luks\": true") != NULL, "luks flag exported");
+        json_free(j);
+        free(text);
+    }
+
+    /* 8. crypttab generated only for LUKS */
+    {
+        LinguaProfile p;
+        profile_defaults(&p, "debian");
+        char *ct = disks_gen_crypttab(&p);
+        CHECK(ct == NULL, "no crypttab without encryption");
+        p.encrypt = true;
+        ct = disks_gen_crypttab(&p);
+        CHECK(ct != NULL && strstr(ct, "lingua-crypt"), "crypttab names the container");
+        free(ct);
+    }
+}
+
 /* ------------------------------------------------------------------ worldmap */
 
 static void test_worldmap(void)
@@ -557,6 +694,7 @@ int main(void)
     test_nix_config();
     test_timezones();
     test_wifi_parse();
+    test_storage_stack();
     test_worldmap();
 
     printf("\n%d tests, %d failures\n", tests_run, tests_failed);
