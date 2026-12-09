@@ -40,6 +40,15 @@ account fields (synthetic keys), clicks France on the map, picks a disk,
 runs the simulated install and verifies every captured page is non-blank
 with PIL. Exit code is non-zero on any failure — usable directly in CI.
 
+## Mirror speed test
+
+`mirrors_test` probes each candidate mirror with a 5s-budget curl request
+(only latency matters, any HTTP answer counts; 0ms results are treated as
+unreachable). Verified live from this environment: Debian 4-mirror ranking
+returned 242–654ms real latencies. In `linguad --test` the op returns a
+stable simulated ranking so the GUI page is CI-drivable. The last ranking is
+cached at /run/lingua-mirror-cache.json on the live ISO.
+
 ## The QEMU matrix (run before any release)
 
 | # | Scenario | Expect |

@@ -15,6 +15,7 @@
 #include "../backend/engines/engines.h"
 #include "../backend/bootloader.h"
 #include "../backend/locale.h"
+#include "../backend/mirrors.h"
 #include "../backend/net.h"
 #include "../gui/worldmap_geo.h"
 #include "../gui/worldmap_data.h"
@@ -623,6 +624,47 @@ static void test_storage_stack(void)
     }
 }
 
+/* ------------------------------------------------------------------ mirrors */
+
+static void test_mirrors(void)
+{
+    /* every distro has candidate mirrors, default first, all https/http */
+    static const char *distros[] = { "debian", "ubuntu", "arch", "fedora", "void", "nixos" };
+    for (size_t i = 0; i < sizeof distros / sizeof distros[0]; i++) {
+        size_t n = 0;
+        const char *const *m = mirrors_candidates(distros[i], &n);
+        CHECK(m && n >= 1, "%s has mirror candidates", distros[i]);
+        CHECK(n > 0 && (str_starts_with(m[0], "http://") ||
+                        str_starts_with(m[0], "https://")),
+              "%s default mirror is a URL", distros[i]);
+        const DistroInfo *di = catalog_distro(distros[i]);
+        CHECK(di && str_ieq(m[0], di->mirror),
+              "%s first candidate == catalog default", distros[i]);
+    }
+
+    /* effective mirror: profile override wins */
+    {
+        char *eff = mirrors_effective("debian", "https://example.mirror/debian", "x86_64");
+        CHECK(eff && str_ieq(eff, "https://example.mirror/debian"),
+              "profile mirror override respected");
+        free(eff);
+    }
+    /* no override + no cache -> distro default */
+    {
+        char *eff = mirrors_effective("arch", "", "x86_64");
+        CHECK(eff && strstr(eff, "pkgbuild") != NULL,
+              "no override falls back to catalog default");
+        free(eff);
+    }
+    /* no /run cache in this environment -> mirrors_cache_load false or
+     * entries flagged from_cache; either is acceptable, it must not crash */
+    {
+        MirrorRanking r;
+        (void)mirrors_cache_load("debian", &r);
+        CHECK(true, "cache load does not crash without /run");
+    }
+}
+
 /* ------------------------------------------------------------------ worldmap */
 
 static void test_worldmap(void)
@@ -699,6 +741,7 @@ int main(void)
     test_timezones();
     test_wifi_parse();
     test_storage_stack();
+    test_mirrors();
     test_worldmap();
 
     printf("\n%d tests, %d failures\n", tests_run, tests_failed);

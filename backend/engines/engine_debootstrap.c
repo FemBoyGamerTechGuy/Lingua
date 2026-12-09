@@ -12,6 +12,7 @@
  *   -> NVIDIA, desktop, accounts, fstab, bootloader hooks
  */
 #include "engines.h"
+#include "../mirrors.h"
 #include "../../common/lingua.h"
 #include "../locale.h"
 #include "../../common/log.h"
@@ -47,7 +48,11 @@ bool engine_debootstrap_install(const LinguaProfile *p, const Disk *disk, char *
     if (str_ieq(p->arch, "aarch64")) argv_add(&a, "--arch=arm64");
     argv_add(&a, p->release);
     argv_add(&a, (char *)LINGUA_TARGET);
-    argv_add(&a, (char *)d->mirror);
+    {
+        char *eff = mirrors_effective(p->distro, p->mirror, p->arch);
+        argv_add(&a, eff);
+        free(eff);
+    }
     char *out = NULL;
     int rc = run_argv(a.v, &out);
     argv_free(&a);

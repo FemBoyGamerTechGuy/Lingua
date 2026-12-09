@@ -25,6 +25,7 @@
 #include "engines/engines.h"
 #include "install.h"
 #include "locale.h"
+#include "mirrors.h"
 #include "net.h"
 #include "profile.h"
 
@@ -511,6 +512,42 @@ static JValue *dispatch(const JValue *req)
         JValue *r = reply_ok();
         json_obj_set_bool(r, "bye", true);
         /* handled by caller via the "shutdown" flag */
+        return r;
+    }
+
+    if (str_ieq(op, "mirrors_test") && g_test_mode) {
+        /* CI/dev: fake but stable ranking so the GUI page is drivable */
+        const char *distro = json_obj_get_str(req, "distro", "debian");
+        size_t n = 0;
+        const char *const *cands = mirrors_candidates(distro, &n);
+        JValue *r = reply_ok();
+        JValue *arr = json_new_array();
+        for (size_t i = 0; i < n && i < 12; i++) {
+            JValue *m = json_new_object();
+            json_obj_set_str(m, "url", cands[i]);
+            json_obj_set_num(m, "latencyMs", 40.0 + 37.0 * (double)i);
+            json_obj_set_bool(m, "fromCache", false);
+            json_arr_push(arr, m);
+        }
+        json_obj_set(r, "mirrors", arr);
+        return r;
+    }
+    if (str_ieq(op, "mirrors_test")) {
+        const char *distro = json_obj_get_str(req, "distro", "debian");
+        MirrorRanking rk;
+        char *merr = NULL;
+        if (!mirrors_speed_test(distro, sys_arch(), &rk, &merr))
+            return reply_err("%s", merr ? merr : "mirror probe failed");
+        JValue *r = reply_ok();
+        JValue *arr = json_new_array();
+        for (size_t i = 0; i < rk.n; i++) {
+            JValue *m = json_new_object();
+            json_obj_set_str(m, "url", rk.items[i].url);
+            json_obj_set_num(m, "latencyMs", rk.items[i].latency_ms);
+            json_obj_set_bool(m, "fromCache", rk.items[i].from_cache);
+            json_arr_push(arr, m);
+        }
+        json_obj_set(r, "mirrors", arr);
         return r;
     }
 

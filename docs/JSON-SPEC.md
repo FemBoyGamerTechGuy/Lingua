@@ -13,6 +13,8 @@ saves it, the CLI exports it, `lingua apply profile.json` replays it, and
   "release": "rolling",           // trixie / resolute / 45 / 26.11 / rolling ...
   "arch": "x86_64",               // target architecture
   "kernel": "distro",             // "distro" = default kernel; "lts" on Arch
+  "mirror": "",                  // "" = default; otherwise a mirror URL that
+                                  // overrides the distro default / speed-test
 
   "locale": {
     "language": "en",             // UI language hint

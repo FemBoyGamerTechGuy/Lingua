@@ -335,10 +335,67 @@ static void draw_network(XuiWidget *w)
     (void)y;
 }
 
+static XuiWidget *g_mirror_list;
+static void mirror_results(XuiWidget *l, void *user)
+{
+    (void)user;
+    if (l->selected < 0) return;
+    /* row: "latency  url" — url starts after the fixed-width latency column */
+    const char *row = l->rows[l->selected];
+    const char *url = strchr(row, '|');
+    if (!url) return;
+    url++;
+    while (*url == ' ') url++;
+    snprintf(W.profile.mirror, sizeof W.profile.mirror, "%s", url);
+}
+
+static void mirror_test_click(XuiWidget *w, void *user)
+{
+    (void)w; (void)user;
+    if (!g_mirror_list) return;
+    char extra[64];
+    snprintf(extra, sizeof extra, "\"distro\":\"%s\"", W.profile.distro[0] ?
+             W.profile.distro : "debian");
+    JValue *r = rpc("mirrors_test", extra);
+    xui_list_clear(g_mirror_list);
+    if (r && json_obj_get_bool(r, "ok", false)) {
+        JValue *ms = json_obj_get(r, "mirrors");
+        if (ms) {
+            for (size_t i = 0; i < ms->n; i++) {
+                double ms_ = json_obj_get_num(ms->items[i], "latencyMs", -1);
+                char row[340];
+                if (ms_ < 0)
+                    snprintf(row, sizeof row, "   --    | %s",
+                             json_obj_get_str(ms->items[i], "url", "?"));
+                else
+                    snprintf(row, sizeof row, "%6.0f ms | %s", ms_,
+                             json_obj_get_str(ms->items[i], "url", "?"));
+                xui_list_add(g_mirror_list, row);
+            }
+        }
+    } else {
+        xui_list_add(g_mirror_list, "mirror test failed");
+    }
+    json_free(r);
+    xui_redraw();
+}
+
 static void page_network(void)
 {
     XuiWidget *c = xui_custom(draw_network, 1024, 768);
     (void)c;
+
+    /* mirror speed test (phase 3): default = no override */
+    XuiWidget *mt = xui_label_dim("Mirror speed test (optional — default is automatic):");
+    xui_set_pos(mt, 700, 380);
+    g_mirror_list = xui_list();
+    xui_set_pos(g_mirror_list, 700, 400);
+    xui_set_size(g_mirror_list, 280, 130);
+    xui_list_add(g_mirror_list, "(press Test to probe mirrors)");
+    g_mirror_list->on_change = mirror_results;
+    XuiWidget *mb = xui_button("Test mirrors", mirror_test_click, NULL);
+    xui_set_pos(mb, 700, 540);
+    xui_set_size(mb, 130, 30);
 
     JValue *r = rpc("net_online", NULL);
     W.online = r && json_obj_get_bool(r, "online", false);

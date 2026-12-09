@@ -22,6 +22,7 @@ exactly these calls.
 | `wifi_scan` | — | `nets: [{ssid, signalDbm, security, open}]` (sorted strongest-first) |
 | `wifi_connect` | `ssid`, `password?`, `hidden?` | — |
 | `net_online` | — | `online` |
+| `mirrors_test` | `distro` | `mirrors: [{url, latencyMs, fromCache}]` ranked best-first (test mode: simulated stable values) |
 | `countries` | — | `countries: [{code, name}]` (for the map page) |
 | `zones_for` | `country` | `zones: ["Europe/Paris", …]` |
 | `distros` | — | `distros: [{id,name,family,engine,releases,minDiskMiB,supportsBios}]`, `uefi`, `isVm` |

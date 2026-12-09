@@ -352,6 +352,7 @@ JValue *profile_to_json(const LinguaProfile *p)
     json_obj_set_str(j, "release", p->release);
     json_obj_set_str(j, "arch", p->arch);
     json_obj_set_str(j, "kernel", p->kernel);
+    json_obj_set_str(j, "mirror", p->mirror);
 
     JValue *loc = json_new_object();
     json_obj_set_str(loc, "language", p->language);
@@ -437,6 +438,7 @@ bool profile_from_json(LinguaProfile *p, const JValue *j, char **err)
     snprintf(p->release, sizeof p->release, "%s", json_obj_get_str(j, "release", p->release));
     snprintf(p->arch, sizeof p->arch, "%s", json_obj_get_str(j, "arch", p->arch));
     snprintf(p->kernel, sizeof p->kernel, "%s", json_obj_get_str(j, "kernel", p->kernel));
+    snprintf(p->mirror, sizeof p->mirror, "%s", json_obj_get_str(j, "mirror", ""));
 
     const JValue *loc = json_obj_get(j, "locale");
     snprintf(p->language, sizeof p->language, "%s", json_obj_get_str(loc, "language", p->language));

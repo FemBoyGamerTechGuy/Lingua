@@ -22,6 +22,7 @@ X11_LIBS    := $(shell pkg-config --libs x11 xft 2>/dev/null || echo -lX11 -lXft
 COMMON_SRC := common/util.c common/json.c common/log.c common/proc.c \
               common/sysinfo.c common/ipc.c common/profile.c
 BACKEND_SRC := backend/catalog.c backend/disks.c backend/net.c backend/locale.c \
+              backend/mirrors.c \
                backend/bootloader.c backend/install.c backend/linguad.c \
                backend/engines/engine.c backend/engines/engine_util.c \
                backend/engines/engine_debootstrap.c backend/engines/engine_pacstrap.c \

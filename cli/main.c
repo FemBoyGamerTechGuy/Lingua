@@ -22,6 +22,7 @@
 #include "../backend/engines/engines.h"
 #include "../backend/install.h"
 #include "../backend/locale.h"
+#include "../backend/mirrors.h"
 #include "../backend/net.h"
 #include "../common/profile.h"
 
@@ -334,6 +335,26 @@ static int cmd_wizard(void)
     if (!p.use_lvm)
         p.btrfs_subvols = ask_yesno("btrfs with subvolumes (@ @home @log @snapshots)? (y/N)", false);
     p.separate_home = ask_yesno("Separate /home partition? (y/N)", false);
+
+    /* mirror choice — distro aware (phase 3) */
+    if (ask_yesno("Pick a mirror by speed test? (y/N)", false)) {
+        MirrorRanking rk;
+        char *merr = NULL;
+        printf("  probing mirrors...\n");
+        if (mirrors_speed_test(distro->id, p.arch, &rk, &merr)) {
+            for (size_t i = 0; i < rk.n; i++)
+                printf("   %2zu) %-55s %8.1f ms\n", i + 1, rk.items[i].url,
+                       rk.items[i].latency_ms);
+            char *mi = ask("Mirror number (0 = default):", "0");
+            size_t m = (size_t)atoi(mi);
+            free(mi);
+            if (m >= 1 && m <= rk.n)
+                snprintf(p.mirror, sizeof p.mirror, "%s", rk.items[m - 1].url);
+        } else {
+            printf("  mirror probe failed (%s) — keeping default\n", merr ? merr : "?");
+            free(merr);
+        }
+    }
 
     /* 6. repos — distro aware */
     printf("\n  --- Repositories (%s) ---\n", distro->id);

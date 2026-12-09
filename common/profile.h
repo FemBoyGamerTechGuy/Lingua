@@ -88,6 +88,7 @@ typedef struct {
     char     release[32];      /* trixie, resolute, rolling, 45, ... */
     char     arch[16];         /* x86_64, aarch64 */
     char     kernel[32];       /* distro kernel pin ("distro" = default) */
+    char     mirror[256];      /* "" = default/ fastest-tested mirror */
 
     /* locale */
     char     language[8];      /* en_US */
