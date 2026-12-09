@@ -30,7 +30,8 @@ exactly these calls.
 | `de_list` | `distro` | `desktops: [{id,name,displayManager}]` — only what the distro offers |
 | `profile_validate` | `profile` | — (or `error` with the rule violated) |
 | `hash_password` | `password` | `hash` — SHA-512 crypt(3); lets the GUI keep plaintext out of the profile |
-| `install` | `profile` | `started: true` (test mode: `simulated: true`) |
+| `install` | `profile` | `started: true` (test mode: `simulated: true`) — the profile may carry the LUKS passphrase in `storage.luksPass` **over this socket only**; it is never written to any file |
+| `profile_save` | `profile`, `filename` | `path` — the saved file contains everything EXCEPT `storage.luksPass` |
 | `install_status` | — | `state: idle/running/done/failed`, `step`, `total`, `log: [...]`, `error?` |
 | `install_cancel` | — | `cancelled` |
 | `profile_save` | `profile`, `filename` | `path` (written under /tmp for the unprivileged user) |

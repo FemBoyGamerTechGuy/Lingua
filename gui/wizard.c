@@ -25,6 +25,9 @@
 
 WizardState W;
 
+/* LUKS passphrase entries, owned by the storage page (see page_storage) */
+static XuiWidget *g_luks_pw, *g_luks_pw2;
+
 /* ------------------------------------------------------------- helpers */
 
 static void header(const char *title, const char *subtitle)
@@ -212,6 +215,17 @@ char *wiz_validate_current(void)
     case PAGE_STORAGE: {
         if (!W.profile.target_disk[0])
             return xasprintf("Select a target disk.");
+        if (W.profile.encrypt) {
+            if (!g_luks_pw || !xui_entry_text(g_luks_pw)[0])
+                return xasprintf("Enter a disk passphrase (it unlocks the disk at boot).");
+            if (!g_luks_pw2 || strcmp(xui_entry_text(g_luks_pw),
+                                      xui_entry_text(g_luks_pw2)) != 0)
+                return xasprintf("The disk passphrases do not match.");
+            /* stash into the profile (socket-only field; never exported) */
+            snprintf(W.profile.luks_passphrase, sizeof W.profile.luks_passphrase,
+                     "%s", xui_entry_text(g_luks_pw));
+            W.profile.luks_pass_set = true;
+        }
         break;
     }
     case PAGE_BOOT:
@@ -813,6 +827,45 @@ static void swap_toggle(XuiWidget *w, void *user)
     W.profile.swap_enabled = w->on;
 }
 
+static void luks_toggle(XuiWidget *w, void *user)
+{
+    (void)user;
+    W.profile.encrypt = w->on;
+    if (!w->on) {
+        W.profile.luks_pass_set = false;
+        memset(W.profile.luks_passphrase, 0, sizeof W.profile.luks_passphrase);
+    }
+    wiz_refresh();      /* show/hide the passphrase entries */
+}
+
+static void lvm_toggle(XuiWidget *w, void *user)
+{
+    (void)user;
+    W.profile.use_lvm = w->on;
+    if (w->on) W.profile.btrfs_subvols = false;   /* mutually exclusive */
+    wiz_refresh();
+}
+
+static void btrfs_toggle(XuiWidget *w, void *user)
+{
+    (void)user;
+    W.profile.btrfs_subvols = w->on;
+    if (w->on) W.profile.use_lvm = false;
+    wiz_refresh();
+}
+
+static void home_toggle(XuiWidget *w, void *user)
+{
+    (void)user;
+    W.profile.separate_home = w->on;
+}
+
+/* LUKS passphrase: validated when leaving the page; the PLAINTEXT is kept
+ * only in WizardState and the entry widgets — never in an exported profile.
+ * (profile_to_json never serializes it; the daemon gets it on install.) */
+static void luks_pw_changed(XuiWidget *w, void *user) { (void)user; g_luks_pw = w; }
+static void luks_pw2_changed(XuiWidget *w, void *user) { (void)user; g_luks_pw2 = w; }
+
 static void page_storage(void)
 {
     XuiWidget *hd = page_header();
@@ -860,7 +913,36 @@ static void page_storage(void)
 
     XuiWidget *sw = xui_check("Create a swap partition", W.profile.swap_enabled,
                               swap_toggle, NULL);
-    xui_set_pos(sw, 60, y);
+    xui_set_pos(sw, 60, y); y += 30;
+
+    /* storage stack (phase 3) */
+    XuiWidget *enc = xui_check("Encrypt the disk (LUKS2 full-disk encryption)",
+                               W.profile.encrypt, luks_toggle, NULL);
+    xui_set_pos(enc, 60, y); y += 28;
+    if (W.profile.encrypt) {
+        XuiWidget *l1 = xui_label("Disk passphrase");
+        xui_set_pos(l1, 84, y);
+        g_luks_pw = xui_entry("", true);
+        xui_set_pos(g_luks_pw, 250, y);
+        xui_set_size(g_luks_pw, 240, 26);
+        g_luks_pw->on_change = luks_pw_changed;
+        XuiWidget *l2 = xui_label("Repeat");
+        xui_set_pos(l2, 520, y);
+        g_luks_pw2 = xui_entry("", true);
+        xui_set_pos(g_luks_pw2, 610, y);
+        xui_set_size(g_luks_pw2, 240, 26);
+        g_luks_pw2->on_change = luks_pw2_changed;
+        y += 36;
+    }
+    XuiWidget *lvm = xui_check("Use LVM (logical volumes inside the system partition)",
+                               W.profile.use_lvm, lvm_toggle, NULL);
+    xui_set_pos(lvm, 60, y); y += 28;
+    XuiWidget *btr = xui_check("btrfs with subvolumes (@ @home @log @snapshots)",
+                               W.profile.btrfs_subvols, btrfs_toggle, NULL);
+    xui_set_pos(btr, 60, y); y += 28;
+    XuiWidget *hms = xui_check("Separate /home", W.profile.separate_home,
+                               home_toggle, NULL);
+    xui_set_pos(hms, 60, y); y += 34;
 
     nav_row("Next", wiz_next_cb);
 }
@@ -927,8 +1009,11 @@ static void draw_summary(XuiWidget *w)
     snprintf(buf, sizeof buf, "NVIDIA:      %s%s", nv_driver_human(W.profile.nv_driver),
              W.profile.nv_modeset ? " — modeset on" : "");
     xui_draw_text(60, y, buf, UI_FG, NULL); y += 24;
-    snprintf(buf, sizeof buf, "Disk:        %s (%s)", W.profile.target_disk,
-             part_mode_str(W.profile.part_mode));
+    snprintf(buf, sizeof buf, "Disk:        %s (%s)%s%s%s", W.profile.target_disk,
+             part_mode_str(W.profile.part_mode),
+             W.profile.encrypt ? " LUKS" : "",
+             W.profile.use_lvm ? " LVM" : "",
+             W.profile.btrfs_subvols ? " btrfs-subvols" : "");
     xui_draw_text(60, y, buf, W.profile.target_disk[0] ? UI_FG : UI_ERR, NULL); y += 24;
     snprintf(buf, sizeof buf, "Bootloader:  %s (%s)", bootloader_str(W.profile.bootloader),
              W.uefi ? "UEFI" : "BIOS");

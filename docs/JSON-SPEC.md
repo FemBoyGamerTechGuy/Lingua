@@ -34,9 +34,15 @@ saves it, the CLI exports it, `lingua apply profile.json` replays it, and
   "storage": {
     "mode": "guided",             // guided | semi | manual
     "disk": "/dev/vda",           // target block device
-    "luks": false,                // phase 1: plumbing present, UI marked beta
+    "luks": false,                // LUKS2 full-disk encryption (phase 3)
+    "lvm": false,                 // logical volumes in a "lingua" VG
+    "btrfsSubvols": false,        // @ @home @log @snapshots layout (xor lvm)
+    "separateHome": false,        // dedicated /home partition or LV
     "swapEnabled": true,
     "swapMiB": 4096,
+    // NOTE: the LUKS passphrase is NEVER serialized. It travels over the
+    // root-owned socket at install time only; exported profiles keep
+    // "luks": true and the operator re-enters the passphrase on apply.
     "partitions": [               // filled by guided planning; required for manual
       { "number": 1, "fs": "vfat",    "mount": "/boot/efi", "sizeMiB": 512,
         "label": "ESP" },
@@ -114,7 +120,9 @@ saves it, the CLI exports it, `lingua apply profile.json` replays it, and
      toggle (`repos.nonfree`) — the error quotes the (i) marker text;
    * `legacy-390` is only offered on Void, Debian and Ubuntu.
 9. Manual mode needs at least one partition, exactly one `/`, at most one
-   swap and one ESP.
+   swap, one ESP and one /home. LVM and btrfs subvolumes are mutually
+   exclusive; btrfsSubvols needs a btrfs root in manual mode; LUKS needs a
+   passphrase (socket-side check — an exported profile re-prompts on apply).
 10. A desktop choice needs a display manager (or `none` for DE-less).
 
 ## Distilled example (Arch + Plasma + NVIDIA open)

@@ -276,6 +276,16 @@ def main():
         shot_page("09-storage")
         drv.click(60 + 200, 150 + 20)          # pick first disk
         time.sleep(0.2)
+        # enable encryption: encrypt checkbox at y=522 (after 3 radios + swap)
+        drv.click(78, 530)
+        time.sleep(0.5)
+        # passphrase entries appear at y=550 (page re-rendered with them)
+        drv.click(370, 563)                    # passphrase entry
+        drv.type_text("cryptpass1")
+        drv.click(730, 563)                    # repeat entry
+        drv.type_text("cryptpass1")
+        time.sleep(0.2)
+        shot_page("09b-storage-encrypted")
         click_next()
         shot_page("10-boot")
         click_next()

@@ -315,6 +315,26 @@ static int cmd_wizard(void)
         free(sw);
     }
 
+    /* storage stack (phase 3) */
+    p.encrypt = ask_yesno("Encrypt the disk with LUKS2? (y/N)", false);
+    if (p.encrypt) {
+        char *lp1 = ask_secret("Disk passphrase: ");
+        char *lp2 = ask_secret("Disk passphrase (again): ");
+        if (!lp1 || !lp2 || !*lp1 || strcmp(lp1, lp2) != 0) {
+            fprintf(stderr, "  passphrases do not match\n");
+            free(lp1); free(lp2);
+            return LINGUA_EXIT_FAILED;
+        }
+        snprintf(p.luks_passphrase, sizeof p.luks_passphrase, "%s", lp1);
+        p.luks_pass_set = true;
+        memset(lp1, 0, strlen(lp1));
+        free(lp1); free(lp2);
+    }
+    p.use_lvm = ask_yesno("Use LVM? (y/N)", false);
+    if (!p.use_lvm)
+        p.btrfs_subvols = ask_yesno("btrfs with subvolumes (@ @home @log @snapshots)? (y/N)", false);
+    p.separate_home = ask_yesno("Separate /home partition? (y/N)", false);
+
     /* 6. repos — distro aware */
     printf("\n  --- Repositories (%s) ---\n", distro->id);
     size_t nr = 0;
