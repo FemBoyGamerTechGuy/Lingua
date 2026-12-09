@@ -1,6 +1,6 @@
 # Lingua — roadmap
 
-## Phase 1 — backend (done, this repo state)
+## Phase 1 — backend (done)
 
 * [x] Live ISO foundation: kernel 7.3.8 build script, Limine hybrid ISO,
       debootstrap-based live userspace
@@ -34,7 +34,7 @@
 
 ## Phase 3 — hardening & depth
 
-* [ ] LUKS full-disk encryption UI out of beta (plumbing exists)
+* [ ] LUKS full-disk encryption out of beta (plumbing exists)
 * [ ] LVM, btrfs subvolume layouts, /home separation
 * [ ] Mirror selection/speed test per distro; offline cache of the catalog
 * [ ] JSON parser depth cap (DoS hardening), socket restricted to a group
@@ -44,7 +44,58 @@
 * [ ] aarch64 ISOs (engines already take the arch into account)
 * [ ] Steam Deck / handheld presets (fractional scaling, session choices)
 
-## Phase 4 — "universal" stretch
+## Phase 4 — privilege escalation and root access
+
+* [ ] User chooses the escalation tool: sudo, doas (opendoas) — or none.
+* [ ] User chooses whether the created user is privileged (wheel/sudo
+      group) or a plain unprivileged account.
+* [ ] If privileged: with password or passwordless (passwordless must be
+      an explicit opt-in, never a default; the GUI shows a clear warning).
+* [ ] Distro-aware: install the right package (sudo / opendoas / doas per
+      what the distro ships) and write the right config for each distro —
+      /etc/sudoers.d/lingua (0440, validated with `visudo -c`) or
+      /etc/doas.conf (validated with `doas -C`) — including NixOS
+      (security.sudo.enable / security.doas.enable + users.extraGroups).
+* [ ] Surfaces in the GUI, the CLI wizard and the JSON profile spec
+      (schema stays "1": additive fields with safe defaults).
+
+## Phase 5 — GUI rewrite
+
+Decision (2026-12-09): **GTK4**. Checked FDK (Faded-Dream-Project/FDK):
+its README says "Status: Phase 1 (foundations)" — not stable/finished,
+no releases. Per the decision rule, phase 5 therefore uses GTK4.
+
+* [ ] Split wizard logic/state from the toolkit so a later FDK (or other)
+      port is mechanical: `gui/wizard-core.c` (pages as data + validation,
+      no toolkit types), thin GTK4 presentation layer.
+* [ ] GTK4/libadwaita wizard with page-for-page parity with the X11 GUI
+      (all 12 pages incl. the map).
+* [ ] Keep the old X11 GUI working until parity is proven (smoke test
+      green on both), then remove it.
+* [ ] Check the ISO still builds and boots with GTK4; report the size
+      increase in docs/PHASE2-GUI.md (or its successor doc).
+
+Later (unscheduled):
+
+* [ ] FDK port of the GUI, once FDK declares itself stable/finished.
+
+## Phase 6 — fixing and quality updates
+
+* [ ] Bug fixes, hardening and cleanup across backend/engines.
+* [ ] Known build-iso.sh problems: step 1 wipes the tree so the debootstrap
+      skip never works; mkinitramfs uses the host kernel instead of 7.3.8;
+      `touch run/lingua-live` runs before `mkdir run`; xbps/nix
+      "already bundled" checks inspect a freshly deleted tree and the nix
+      copy ignores errors; `|| true` swallows failures and prints DONE.
+* [ ] Docs pass (README rewrite, JSON-SPEC/PROTOCOL/ARCHITECTURE/SECURITY
+      in sync with reality), test coverage for everything added in 3-5.
+
+## Phase 7 — optional extras: shells
+
+* [ ] Optional custom shell setup: zsh, bash, fish — default shell choice,
+      distro packages, sensible default configs/prompt, per-distro quirks.
+
+## Phase 8 — "universal" stretch (was phase 4)
 
 * [ ] More distros via engine table: openSUSE (zypper), Alpine (apk),
       Gentoo (quickstage) — the catalog/engine interfaces are ready for them
