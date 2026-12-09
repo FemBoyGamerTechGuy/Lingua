@@ -12,6 +12,7 @@
  *   -> NVIDIA, desktop, accounts, fstab, bootloader hooks
  */
 #include "engines.h"
+#include "../privilege.h"
 #include "../mirrors.h"
 #include "../../common/lingua.h"
 #include "../locale.h"
@@ -137,6 +138,8 @@ bool engine_debootstrap_install(const LinguaProfile *p, const Disk *disk, char *
         chroot_run(LINGUA_TARGET, rm.v, NULL);
         argv_free(&rm);
     }
+
+    if (!privilege_apply_chroot(p, err)) return false;
 
     engine_install_firstboot(p, err);
 

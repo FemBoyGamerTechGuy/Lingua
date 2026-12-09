@@ -11,6 +11,7 @@
  */
 #include "engines.h"
 #include "../mirrors.h"
+#include "../privilege.h"
 #include "../../common/lingua.h"
 #include "../locale.h"
 #include "../../common/log.h"
@@ -153,6 +154,8 @@ bool engine_pacstrap_install(const LinguaProfile *p, const Disk *disk, char **er
     argv_init(&mk, "mkinitcpio", "-P", NULL);
     chroot_run(LINGUA_TARGET, mk.v, NULL);
     argv_free(&mk);
+
+    if (!privilege_apply_chroot(p, err)) return false;
 
     engine_install_firstboot(p, err);
     LOG_STEP("Arch Linux install completed");

@@ -9,6 +9,7 @@
  *   -> kernel -> NVIDIA -> desktop group -> config via chroot
  */
 #include "engines.h"
+#include "../privilege.h"
 #include "../../common/lingua.h"
 #include "../locale.h"
 #include "../../common/log.h"
@@ -95,6 +96,8 @@ bool engine_dnf_install(const LinguaProfile *p, const Disk *disk, char **err)
     char *fb = xasprintf("%s/etc/sysconfig/firstboot", LINGUA_TARGET);
     write_file_atomic(fb, "RUN_FIRSTBOOT=NO\n", 16);
     free(fb);
+
+    if (!privilege_apply_chroot(p, err)) return false;
 
     engine_install_firstboot(p, err);
 

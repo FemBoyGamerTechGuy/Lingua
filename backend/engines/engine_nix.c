@@ -19,6 +19,7 @@
  *   users.users.<name>.{isNormalUser,initialHashedPassword,extraGroups}
  */
 #include "engines.h"
+#include "../privilege.h"
 #include "../../common/lingua.h"
 #include "../locale.h"
 #include "../../common/log.h"
@@ -164,6 +165,13 @@ char *nix_render_config(const LinguaProfile *p)
                "    preLVM = true;\n"
                "  };\n",
                cfg, "${filled-by-lingua-at-first-boot}");
+
+    /* privilege escalation (phase 4) */
+    {
+        char *priv = privilege_nix_text(p);
+        APPEND("%s%s", cfg, priv);
+        free(priv);
+    }
 
     APPEND("%s}\n", cfg);
     #undef APPEND
