@@ -511,6 +511,39 @@ static void distro_pick(XuiWidget *l, void *user)
     if (dash) *dash = '\0';
     /* reset distro-dependent choices */
     profile_defaults(&W.profile, buf);
+    /* a device preset may have switched the distro (e.g. deck -> arch):
+     * re-apply it so its choices survive the reset */
+    if (W.profile.device_preset[0]) {
+        char *perr = NULL;
+        char saved[32];
+        snprintf(saved, sizeof saved, "%s", W.profile.device_preset);
+        profile_apply_preset(&W.profile, saved, &perr);
+        free(perr);
+    }
+    wiz_refresh();
+}
+
+static void preset_pick(XuiWidget *l, void *user)
+{
+    (void)user;
+    if (l->selected < 0) return;
+    /* rows: "none     — keep my choices" / "steam-deck — Steam Deck (..." */
+    char buf[160];
+    snprintf(buf, sizeof buf, "%s", l->rows[l->selected]);
+    char *dash = strchr(buf, ' ');
+    if (dash) *dash = '\0';
+    if (str_ieq(buf, "none")) {
+        W.profile.device_preset[0] = '\0';
+        W.profile.handheld_scaling = false;
+    } else {
+        char *perr = NULL;
+        if (profile_apply_preset(&W.profile, buf, &perr)) {
+            snprintf(W.profile.device_preset, sizeof W.profile.device_preset,
+                     "%.31s", buf);
+        } else {
+            free(perr);
+        }
+    }
     wiz_refresh();
 }
 
@@ -527,7 +560,7 @@ static void page_distro(void)
 
     XuiWidget *list = xui_list();
     xui_set_pos(list, 60, 150);
-    xui_set_size(list, 900, 380);
+    xui_set_size(list, 900, 300);
     JValue *r = rpc("distros", NULL);
     if (r && json_obj_get_bool(r, "ok", false)) {
         W.uefi = json_obj_get_bool(r, "uefi", false);
@@ -552,6 +585,27 @@ static void page_distro(void)
     }
     json_free(r);
     list->on_change = distro_pick;
+
+    /* device preset picker (phase 3): Steam Deck / handhelds */
+    XuiWidget *pl = xui_list();
+    xui_set_pos(pl, 60, 480);
+    xui_set_size(pl, 900, 120);
+    xui_list_add(pl, "none     — keep my own choices");
+    size_t npresets = 0;
+    const DevicePreset *presets = catalog_presets(&npresets);
+    for (size_t i = 0; i < npresets; i++) {
+        char row[160];
+        snprintf(row, sizeof row, "%-8s — %.100s", presets[i].id, presets[i].name);
+        xui_list_add(pl, row);
+    }
+    pl->selected = 0;
+    if (W.profile.device_preset[0]) {
+        for (size_t i = 0; i < npresets; i++)
+            if (str_ieq(presets[i].id, W.profile.device_preset))
+                pl->selected = (int)i + 1;
+    }
+    pl->on_change = preset_pick;
+
     nav_row("Next", wiz_next_cb);
 }
 

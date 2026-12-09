@@ -80,7 +80,8 @@ $(OBJS_DIR)/gui/%.o: gui/%.c
 	@mkdir -p $(OBJS_DIR)/gui
 	$(CC) $(CFLAGS) $(DEPFLAGS) $(ALL_INC) $(X11_CFLAGS) -c $< -o $@
 
-$(BIN)/lingua-gui: $(patsubst %.c,$(OBJS_DIR)/%.o,$(GUI_SRC)) $(OBJS_DIR)/libcommon.a
+# links libbackend for the catalog (device presets) — filtered root daemon stays out
+$(BIN)/lingua-gui: $(patsubst %.c,$(OBJS_DIR)/%.o,$(GUI_SRC)) $(OBJS_DIR)/libcommon.a $(OBJS_DIR)/libbackend.a
 	@mkdir -p $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(X11_LIBS)
 

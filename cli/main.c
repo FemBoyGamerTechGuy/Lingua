@@ -336,6 +336,31 @@ static int cmd_wizard(void)
         p.btrfs_subvols = ask_yesno("btrfs with subvolumes (@ @home @log @snapshots)? (y/N)", false);
     p.separate_home = ask_yesno("Separate /home partition? (y/N)", false);
 
+    /* device preset — distro aware (phase 3): may switch the distro */
+    {
+        size_t np = 0;
+        const DevicePreset *pr = catalog_presets(&np);
+        printf("\n  Device preset:\n");
+        printf("   0) none — keep my own choices\n");
+        for (size_t i = 0; i < np; i++)
+            printf("   %zu) %-14s %s\n", i + 1, pr[i].name, pr[i].desc);
+        char *ps = ask("Preset number:", "0");
+        size_t pick = (size_t)atoi(ps);
+        free(ps);
+        if (pick >= 1 && pick <= np) {
+            char *perr = NULL;
+            if (profile_apply_preset(&p, pr[pick - 1].id, &perr)) {
+                snprintf(p.device_preset, sizeof p.device_preset, "%.31s",
+                         pr[pick - 1].id);
+                printf("  preset %s applied (distro now: %s)\n",
+                       pr[pick - 1].id, p.distro);
+            } else {
+                printf("  preset failed: %s\n", perr ? perr : "?");
+                free(perr);
+            }
+        }
+    }
+
     /* mirror choice — distro aware (phase 3) */
     if (ask_yesno("Pick a mirror by speed test? (y/N)", false)) {
         MirrorRanking rk;

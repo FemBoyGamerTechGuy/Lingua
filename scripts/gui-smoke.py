@@ -250,6 +250,10 @@ def main():
         shot_page("04-distro")
         drv.click(60 + 200, 150 + 20)          # pick row 1 (Debian)
         time.sleep(0.3)
+        # device presets: click "steam-deck" row (row 2 in the lower list at y=480)
+        drv.click(60 + 200, 480 + 45)
+        time.sleep(0.4)
+        shot_page("04b-distro-preset")
         click_next()
         shot_page("05-desktop")
         drv.click(60 + 200, 160 + 20)          # pick first desktop
