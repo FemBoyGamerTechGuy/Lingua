@@ -1,0 +1,28 @@
+#!/bin/sh
+# lingua-session — live session selector, runs AT BOOT (systemd unit).
+# Part of Lingua. SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Reads lingua.session=gui|cli from /proc/cmdline (set by limine.conf):
+#   gui — hand off to lingua-desktop (backend + X11 wizard on tty1)
+#   cli — run the CLI installer on this console
+# Prints LINGUA-LIVE-READY right before the session starts; boot-test.sh
+# (and any serial-console user) greps for it to know the live system is up.
+set -eu
+
+SESSION="cli"
+for opt in $(cat /proc/cmdline 2>/dev/null); do
+    case "$opt" in
+        lingua.session=gui) SESSION="gui" ;;
+        lingua.session=cli) SESSION="cli" ;;
+    esac
+done
+
+echo
+echo "LINGUA-LIVE-READY (session=${SESSION})"
+echo
+
+if [ "$SESSION" = "gui" ] && [ -x /usr/bin/lingua-desktop ]; then
+    exec /usr/bin/lingua-desktop
+fi
+# CLI (or GUI requested but the desktop wrapper missing): the wizard
+exec /usr/bin/lingua

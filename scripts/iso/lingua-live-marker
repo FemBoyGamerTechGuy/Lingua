@@ -1,0 +1,39 @@
+#!/bin/sh
+# lingua-live-marker — runs AT BOOT inside the live system (systemd unit).
+# Part of Lingua. SPDX-License-Identifier: GPL-3.0-or-later
+#
+# /run is a tmpfs, so the old build-time marker in iso-root/run never
+# existed at runtime. This script creates the two files the installer
+# reads, FROM the actual boot state:
+#
+#   /run/lingua-live          — "we are the live ISO" (common/sysinfo.c)
+#   /run/lingua-live-device   — the block device we booted from
+#                               (backend/disks.c excludes it from the
+#                               install-target list, so the installer can
+#                               never wipe the medium it is running from)
+set -eu
+
+: > /run/lingua-live
+
+DEV=""
+# live-boot mounts the medium under /run/live or /lib/live/mount/medium;
+# /run/overlay is the rootfs overlay live-boot sets up.
+for f in /run/live/medium /lib/live/mount/medium; do
+    if [ -e "$f" ]; then
+        # findmnt on the mountpoint gives the backing device
+        DEV=$(findmnt -n -o SOURCE "$f" 2>/dev/null || true)
+        break
+    fi
+done
+# fall back: which device holds the /live/filesystem.squashfs mount
+if [ -z "$DEV" ]; then
+    DEV=$(findmnt -n -o SOURCE /run/overlay 2>/dev/null || true)
+fi
+# strip the partition suffix where sensible (sr0 vs sr0p1, sdb1 -> sdb for
+# whole-medium USB sticks is deliberately NOT done — the partition is the
+# thing to protect; only normalize loop/sr naming)
+if [ -n "$DEV" ]; then
+    echo "$DEV" > /run/lingua-live-device
+    echo "lingua-live-marker: live boot from ${DEV}" >/dev/kmsg 2>/dev/null || true
+fi
+exit 0
