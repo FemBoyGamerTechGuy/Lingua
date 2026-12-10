@@ -3,7 +3,9 @@
 #
 # Builds the latest stable kernel (7.3.8 at the time of writing) with a
 # config tuned for a live installer ISO:
-#   - every disk/fs/net driver built-in where feasible (no initramfs dance)
+#   - every disk/fs/net driver built-in where feasible (the live ISO
+#     still ships an initramfs — live-boot needs one to find and mount
+#     the squashfs — but the config avoids module-hunting in it)
 #   - virtio/QEMU first-class (the installer is VM-only in phase 1)
 #   - NVIDIA/Nouveau + common WiFi drivers as modules for the live env
 #
@@ -131,7 +133,15 @@ done
 for opt in EXT4_FS BTRFS_FS XFS_FS F2FS_FS VFAT_FS NLS_CODEPAGE_437 NLS_ISO8859_1; do
     setopt y "$opt"
 done
-for opt in ISO9660_FS UDF_FS SQUASHFS OVERLAYFS; do
+for opt in ISO9660_FS UDF_FS SQUASHFS OVERLAY_FS; do
+    setopt y "$opt"
+done
+# squashfs decompressors (live-boot's rootfs is xz-compressed)
+for opt in SQUASHFS_ZLIB SQUASHFS_XZ SQUASHFS_LZ4 BLK_DEV_LOOP; do
+    setopt y "$opt"
+done
+# the ATA/SATA drivers QEMU's default IDE/AHCI disks and real hardware use
+for opt in ATA ATA_PIIX ATA_GENERIC SATA_AHCI PATA_ACPI; do
     setopt y "$opt"
 done
 
@@ -190,14 +200,66 @@ setopt y SERIAL_8250
 setopt y SERIAL_8250_CONSOLE
 
 make olddefconfig
+
+# ---------------------------------------------------------------- verify
+# setopt silently ignores unknown symbols (sed just doesn't match), and
+# olddefconfig can drop options whose dependencies vanished. VERIFY every
+# option the live ISO genuinely needs — a missing SQUASHFS or OVERLAY_FS
+# means an unbootable ISO that fails 20 minutes later in ways nobody can
+# read. Fail HERE, with the symbol name.
+# scripts/kernel-config-check.sh does the checking (also usable standalone
+# against an extracted /proc/config.gz or any .config).
+CHECKER="${OUT_DIR}/linux-${VERSION}/../kernel-config-check.sh"
+[[ -f "$CHECKER" ]] || CHECKER="$(dirname "${BASH_SOURCE[0]}")/kernel-config-check.sh"
+if [[ -f "$CHECKER" ]]; then
+    bash "$CHECKER" .config || exit 1
+else
+    echo "WARNING: kernel-config-check.sh not found; skipping config verification" >&2
+fi
+
 echo
 echo "=== building with ${JOBS} jobs (this takes a while) ==="
 make -j"${JOBS}"
 
 echo
 echo "=== kernel artifacts ==="
-ls -la arch/x86/boot/bzImage vmlinux 2>/dev/null || true
+if [[ "$(uname -m)" == "aarch64" ]]; then
+    ls -la arch/arm64/boot/Image vmlinux 2>/dev/null || true
+else
+    ls -la arch/x86/boot/bzImage vmlinux 2>/dev/null || true
+fi
+
+# ---------------------------------------------------------------- modules
+# build-iso.sh bind-mounts <kernel-dir>/modules onto the live chroot's
+# /lib/modules/<version>/ and runs mkinitramfs inside — so modules/ must
+# contain the CONTENTS of a lib/modules/<version>/ directory directly:
+# modules.dep, modules.alias, kernel/... (NOT a nested <version>/ dir).
 echo
-echo "Kernel: ${OUT_DIR}/linux-${VERSION}/arch/x86/boot/bzImage"
-echo "Modules install to: ${OUT_DIR}/linux-${VERSION}/ (make modules_install)"
+echo "=== installing modules to ${OUT_DIR}/linux-${VERSION}/modules ==="
+MOD_TMP="$(mktemp -d "${OUT_DIR}/mod-install.XXXXXX")"
+# depmod lives in /sbin or /usr/sbin (kmod package) — make sure it is found
+PATH="/sbin:/usr/sbin:${PATH}" \
+    make modules_install \
+        INSTALL_MOD_PATH="${MOD_TMP}" \
+        INSTALL_MOD_STRIP=1 \
+    || { rm -rf "$MOD_TMP"; die "modules_install failed"; }
+MOD_ROOT="${MOD_TMP}/lib/modules/${VERSION}"
+[[ -d "$MOD_ROOT" ]] || { rm -rf "$MOD_TMP"; die "modules_install produced no lib/modules/${VERSION}"; }
+# replace the destination with the fresh tree
+rm -rf "${OUT_DIR}/linux-${VERSION}/modules"
+mkdir -p "${OUT_DIR}/linux-${VERSION}"
+mv "$MOD_ROOT" "${OUT_DIR}/linux-${VERSION}/modules"
+rm -rf "$MOD_TMP"
+# build/source symlinks point into the build tree (build/) and source dir —
+# they are useless on the ISO (no compiler/toolchain there) and they break
+# mksquashfs/chroot copies. Drop them.
+rm -f "${OUT_DIR}/linux-${VERSION}/modules/build" \
+      "${OUT_DIR}/linux-${VERSION}/modules/source"
+# the files mkinitramfs/depmod need must exist directly under modules/
+[[ -f "${OUT_DIR}/linux-${VERSION}/modules/modules.dep" ]] \
+    || die "modules.dep missing after modules_install — depmod did not run (kmod installed?)"
+
+echo
+echo "Kernel image: ${OUT_DIR}/linux-${VERSION}/arch/x86/boot/bzImage (aarch64: arch/arm64/boot/Image)"
+echo "Modules:      ${OUT_DIR}/linux-${VERSION}/modules/  (modules.dep, kernel/... — this is what build-iso.sh mounts)"
 echo "Done."
