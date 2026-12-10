@@ -57,6 +57,11 @@ bool engine_install_desktop(const LinguaProfile *p, char **err);
 bool engine_write_resolv_conf(char **err);
 bool engine_configure_repos(const LinguaProfile *p, char **err);
 
+/* xbps (Void): the static binary needs XBPS_ARCH in its environment on
+ * EVERY call; these build the value/assignment from the profile arch. */
+const char *xbps_arch_name(const char *profile_arch);
+const char *xbps_env_assignment(const char *profile_arch);
+
 /* individual engines */
 bool engine_debootstrap_install(const LinguaProfile *p, const Disk *d, char **err);
 bool engine_pacstrap_install(const LinguaProfile *p, const Disk *d, char **err);

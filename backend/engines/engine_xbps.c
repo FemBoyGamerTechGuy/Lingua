@@ -21,6 +21,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+const char *xbps_arch_name(const char *profile_arch)
+{
+    /* xbps static binaries need XBPS_ARCH to pick the repository layout
+     * (x86_64 / aarch64). Without it every xbps call fails with
+     * "unk[nown] architecture" — this bit us on the real Debian run. */
+    if (profile_arch && str_ieq(profile_arch, "aarch64"))
+        return "aarch64";
+    return "x86_64";
+}
+
+const char *xbps_env_assignment(const char *profile_arch)
+{
+    static char env_buf[32];
+    snprintf(env_buf, sizeof env_buf, "XBPS_ARCH=%s",
+             xbps_arch_name(profile_arch));
+    return env_buf;
+}
+
 bool engine_xbps_install(const LinguaProfile *p, const Disk *disk, char **err)
 {
     (void)disk;
@@ -37,7 +55,12 @@ bool engine_xbps_install(const LinguaProfile *p, const Disk *disk, char **err)
     /* ---- 1. base system ---- */
     LOG_STEP("Bootstrapping Void Linux (xbps, base-system)");
     Argv a;
-    argv_init(&a, (char *)xbps, "-Sy", "-r", (char *)LINGUA_TARGET, "-R", NULL);
+    /* XBPS_ARCH on EVERY xbps call: the static binary is musl-linked
+     * and self-contained, so it cannot infer the target architecture
+     * from the host glibc; without the env it looks at the wrong
+     * repository layout. env(1) prefixes the assignment. */
+    argv_init(&a, "env", xbps_env_assignment(p->arch), (char *)xbps,
+              "-Sy", "-r", (char *)LINGUA_TARGET, "-R", NULL);
     if (str_ieq(p->arch, "aarch64"))
         argv_add(&a, "https://repo-default.voidlinux.org/current/aarch64");
     else
@@ -81,8 +104,9 @@ bool engine_xbps_install(const LinguaProfile *p, const Disk *disk, char **err)
         write_file_atomic(lp, fixed, strlen(fixed));
         free(fixed);
         Argv xr;
-        argv_init(&xr, "xbps-reconfigure", "-a", NULL);
-        chroot_run(LINGUA_TARGET, xr.v, NULL);
+        argv_init(&xr, "chroot", (char *)LINGUA_TARGET, "env",
+                  xbps_env_assignment(p->arch), "xbps-reconfigure", "-a", NULL);
+        run_argv(xr.v, NULL);
         argv_free(&xr);
     }
     free(lp);
@@ -130,8 +154,9 @@ bool engine_xbps_install(const LinguaProfile *p, const Disk *disk, char **err)
 
     /* dracut initramfs */
     Argv dr;
-    argv_init(&dr, "xbps-reconfigure", "-f", "linux", NULL);
-    chroot_run(LINGUA_TARGET, dr.v, NULL);
+    argv_init(&dr, "chroot", (char *)LINGUA_TARGET, "env",
+              xbps_env_assignment(p->arch), "xbps-reconfigure", "-f", "linux", NULL);
+    run_argv(dr.v, NULL);
     argv_free(&dr);
 
     if (!privilege_apply_chroot(p, err)) return false;

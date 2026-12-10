@@ -364,6 +364,14 @@ static void test_catalog(void)
     CHECK(engine_for("arch") && str_ieq(engine_for("arch")->id, "pacstrap"), "arch engine = pacstrap");
     CHECK(engine_for("debian") && str_ieq(engine_for("debian")->binary, "debootstrap"), "debian engine");
     CHECK(engine_for("void") && str_ieq(engine_for("void")->id, "xbps"), "void engine = xbps");
+    /* XBPS_ARCH must be set on every xbps call (static binary cannot
+     * infer the target arch from the host) — regression from the real run */
+    CHECK(str_ieq(xbps_arch_name("x86_64"), "x86_64"), "xbps arch x86_64");
+    CHECK(str_ieq(xbps_arch_name("aarch64"), "aarch64"), "xbps arch aarch64");
+    CHECK(str_ieq(xbps_arch_name(NULL), "x86_64"), "xbps arch defaults x86_64");
+    CHECK(str_ieq(xbps_arch_name("arm64"), "x86_64"), "xbps arch arm64 maps to x86_64 default");
+    CHECK(str_ieq(xbps_env_assignment("aarch64"), "XBPS_ARCH=aarch64"), "env assignment aarch64");
+    CHECK(str_ieq(xbps_env_assignment("x86_64"), "XBPS_ARCH=x86_64"), "env assignment x86_64");
     CHECK(engine_for("nixos") && str_ieq(engine_for("nixos")->binary, "nixos-install"), "nixos engine");
     CHECK(engine_for("fedora")->install == engine_dnf_install, "fedora engine function wired");
 }

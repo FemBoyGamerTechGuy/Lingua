@@ -224,9 +224,10 @@ bool engine_configure_repos(const LinguaProfile *p, char **err)
     }
 
     if (str_ieq(p->distro, "void")) {
-        /* void-repo-nonfree / void-repo-multilib packages */
+        /* void-repo-nonfree / void-repo-multilib packages; the static
+         * xbps needs XBPS_ARCH on every call (see engine_xbps.c) */
         Argv a;
-        argv_init(&a, "xbps-install", "-Sy", NULL);
+        argv_init(&a, "env", xbps_env_assignment(p->arch), "xbps-install", "-Sy", NULL);
         if (p->repo_nonfree) argv_add(&a, "void-repo-nonfree");
         if (p->repo_extras)  argv_add(&a, "void-repo-multilib");
         if (p->repo_multilib) argv_add(&a, "void-repo-nonfree-multilib");
@@ -311,7 +312,7 @@ bool engine_install_nvidia(const LinguaProfile *p, char **err)
         for (size_t i = 0; pick->packages[i]; i++) argv_add(&a, pick->packages[i]);
         run_argv(a.v, NULL);
     } else if (str_ieq(p->distro, "void")) {
-        argv_init(&a, "xbps-install", "-Sy", NULL);
+        argv_init(&a, "env", xbps_env_assignment(p->arch), "xbps-install", "-Sy", NULL);
         for (size_t i = 0; pick->packages[i]; i++) argv_add(&a, pick->packages[i]);
         run_argv(a.v, NULL);
     }
@@ -376,7 +377,7 @@ bool engine_install_desktop(const LinguaProfile *p, char **err)
         argv_free(&a);
         if (rc != 0) { *err = xasprintf("desktop install failed"); return false; }
     } else if (str_ieq(p->distro, "void")) {
-        argv_init(&a, "xbps-install", "-Sy", NULL);
+        argv_init(&a, "env", xbps_env_assignment(p->arch), "xbps-install", "-Sy", NULL);
         for (size_t i = 0; de->packages[i]; i++) argv_add(&a, de->packages[i]);
         if (!str_ieq(de->display_manager, "none")) argv_add(&a, de->display_manager);
         int rc = run_argv(a.v, NULL);
@@ -438,7 +439,7 @@ const char *firstboot_script_text(void)
         "echo \"lingua-firstboot: regenerating initramfs\"\n"
         "case \"$(. /etc/os-release 2>/dev/null; echo \"$ID\")\" in\n"
         "    arch)   mkinitcpio -P ;;\n"
-        "    void)    xbps-reconfigure -f linux || true ;;\n"
+        "    void)    xbps-reconfigure -f linux || true ;;   # xbps reads native /etc/xbps.d here\n"
         "    debian|ubuntu)  update-initramfs -u -k all || true ;;\n"
         "    fedora)  dracut --force --regenerate-all || true ;;\n"
         "    *) : ;;\n"
