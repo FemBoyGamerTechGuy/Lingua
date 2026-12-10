@@ -92,7 +92,8 @@ always get the latest stable system from your distro's mirrors.
 
 ```sh
 make            # bin/lingua, bin/linguad, bin/lingua-gui, bin/lingua-gui-demo
-make check      # unit tests (398 tests)
+make check      # unit tests (405 tests; visudo/doas checks SKIP visibly
+                # when the validator is not installed on the host)
 make gui-gtk    # optional GTK4 wizard (needs libgtk-4-dev; skips cleanly)
 ```
 
@@ -112,13 +113,28 @@ DISPLAY=:99 SHOTS=shots-gtk scripts/gtk-smoke.sh   # GTK4 wizard: 12 pages
 
 ## Build the ISO
 
+The real build order (each step checks its own dependencies first):
+
 ```sh
 ./scripts/build-kernel.sh                  # downloads + builds linux 7.3.8
-sudo ./scripts/build-iso.sh                # hybrid BIOS+UEFI ISO (Limine)
-                                           # (doas works the same)
+                                           # + modules/ (config verified)
+sudo ./scripts/build-iso.sh                # hybrid BIOS+UEFI ISO (Limine,
+                                           # built from source; live-boot)
 sudo ./scripts/build-iso.sh --gtk          # + GTK4 wizard on the image
+sudo ./scripts/build-iso.sh --firmware     # + real-hardware WiFi/GPU firmware
 sudo ./scripts/build-iso.sh --clean        # full rebuild (wipes live-root)
 ```
+
+Host packages (Debian): `debootstrap xorriso squashfs-tools curl
+initramfs-tools clang lld llvm nasm mtools make flex bison bc libssl-dev
+libelf-dev build-essential` — both scripts preflight and print the exact
+missing pieces before doing anything.
+
+The ISO boots with `boot=live` (Debian live-boot, NOT dracut): the live
+root is `/live/filesystem.squashfs` on the medium, the installer
+binaries, engines and Nix store live INSIDE that squashfs, and the
+boot medium is excluded from install targets via
+`/run/lingua-live-device` (created at boot, since `/run` is tmpfs).
 
 Full walkthrough: [docs/BUILD-ISO.md](docs/BUILD-ISO.md).
 
@@ -126,6 +142,9 @@ Full walkthrough: [docs/BUILD-ISO.md](docs/BUILD-ISO.md).
 
 ```sh
 ./scripts/make-vdisk.sh --name testdisk --size 40G
+./scripts/boot-test.sh lingua-7.3.8-x86_64.iso           # headless boot check
+                                                          # (waits for
+                                                          #  LINGUA-LIVE-READY)
 ./scripts/run-qemu.sh --iso lingua-7.3.8-x86_64.iso --disk testdisk.qcow2          # BIOS
 ./scripts/run-qemu.sh --iso lingua-7.3.8-x86_64.iso --disk testdisk.qcow2 --uefi   # UEFI
 ```
@@ -146,7 +165,9 @@ cli/        lingua — interactive wizard + apply/export/dryrun
 gui/        wizard-core (toolkit-free logic), lingua-gui (X11 wizard),
             lingua-gui-gtk (GTK4 wizard), xui toolkit, world map, demo client
 scripts/iso/ live session startup (root linguad + unprivileged GUI)
-scripts/    build-kernel.sh, build-iso.sh, make-vdisk.sh, run-qemu.sh
+scripts/    build-kernel.sh, build-iso.sh, make-vdisk.sh, run-qemu.sh,
+            boot-test.sh (headless boot check), kernel-config-check.sh,
+            iso/ (live-session scripts: marker, session, desktop)
 profiles/   ready-to-edit .json install profiles
 docs/       architecture, NVIDIA guide, JSON spec, security, roadmap
 tests/      unit tests (make check)

@@ -115,18 +115,57 @@ Later (unscheduled):
 
 ## Phase 6 — fixing and quality updates
 
-* [ ] Bug fixes, hardening and cleanup across backend/engines.
-* [~] Known build-iso.sh problems — ALL FIXED (cacd818): live-root kept
-      between runs (+ --clean for full rebuild), mkinitramfs pinned to
-      7.3.8 + our modules inside the live chroot, run/ created before the
-      marker, xbps/nix checks look at staged binaries + a persistent
-      build/cache (nix copy failure aborts), all `|| true` replaced with
-      per-step die(), preflight host-tool check, plus a 6th bug found
-      while testing (five undefined variables under set -u — the script
-      died at line 33 before doing anything). `[~]` because the full
-      root build + boot still needs a real host (the user runs it).
-* [ ] Docs pass (README rewrite, JSON-SPEC/PROTOCOL/ARCHITECTURE/SECURITY
-      in sync with reality), test coverage for everything added in 3-5.
+* [x] Unit-test suite hardening (5f40515): visudo/doas validation tests
+      locate the tools via PATH + /usr/sbin + /sbin and SKIP VISIBLY
+      with a skip count when absent; the garbage-rejection test requires
+      proof the validator RAN (rc != 127) and rejected. Verified with
+      PATH stripped of sbin dirs. opendoas in the ISO package list;
+      Debian/Ubuntu doas package is "opendoas" (the "doas" pkg is
+      transitional-only — verified against the trixie Packages index).
+* [x] First real Debian run — hand-applied fixes reproduced in-repo
+      (the user's list A): mkinitramfs found at /usr/sbin and called
+      with a sbin-safe PATH inside the chroot; XBPS_URL fixed (the
+      pinned 0.59.2 path 404s — now xbps-static-latest.<arch>-musl,
+      both verified HTTP 200); XBPS_ARCH set via env(1) on EVERY xbps
+      call (engine_xbps.c + 3 sites in engine_util.c, unit-tested);
+      build-kernel.sh installs modules to modules/ (modules.dep etc.
+      directly, build/source symlinks removed — the layout build-iso
+      bind-mounts); Limine BUILT FROM SOURCE (v12 tarballs are
+      source-only, binary branches stop at v9 — configure
+      --enable-bios --enable-bios-cd --enable-uefi-x86-64 --enable-uefi-cd,
+      host bin/limine for bios-install, cached in build/cache);
+      run-qemu.sh DISPLAY renamed QDISPLAY (it clobbered the X11 env
+      var — "gtk initialization failed").
+* [x] Boot failure root-caused and fixed (B-list): the live system died
+      with "ALERT! live:LABEL=LINGUA does not exist" because
+      root=live:LABEL=... is DRACUT syntax — Debian's initramfs-tools
+      ignores it. Now: live-boot in the debootstrap list, boot=live on
+      the kernel cmdline, squashfs at /live/filesystem.squashfs (the
+      filename live-boot scans for, manpage-verified), initramfs
+      rebuilt inside the chroot. ALSO: the installer (binaries, engines,
+      the ~270 MB nix store) now goes INSIDE the squashfs — previously
+      it was staged into iso-root/ which nothing ever merged; /run/lingua-live
+      + /run/lingua-live-device are created AT BOOT by a systemd unit
+      (/run is tmpfs — the old baked-in marker never existed at runtime);
+      live-session units (linguad, lingua.session=gui|cli selector,
+      autologin tty1 + serial) shipped in the squashfs; kernel config
+      fixes (OVERLAYFS was not a real symbol → OVERLAY_FS; squashfs
+      zlib/xz decompressors; ATA/AHCI; loop dev) + kernel-config-check.sh
+      FAILS the build if any required symbol did not stick; limine.conf
+      serial:yes + console=tty0,ttyS0 on every entry + verbose entries;
+      xorriso -J dropped; mksquashfs -no-xattrs -comp xz; --firmware
+      flag (non-free-firmware + the firmware-* packages); outputs
+      chowned to $SUDO_USER/$DOAS_USER at the end and on failure;
+      every download URL HEAD-checked in preflight (cached items
+      skipped). `[x]` = every fix is unit-tested where testable
+      (405/0/1 suite, 15/15 mount-safety, 38/38 preflight) — the BOOT
+      itself is `[~]` until the user's next run: scripts/boot-test.sh
+      exists for exactly that and has NOT been run on real hardware
+      (no root/KVM in the dev sandbox).
+* [ ] Docs pass (JSON-SPEC/PROTOCOL/ARCHITECTURE/SECURITY in sync with
+      reality), test coverage for everything added in 3-5 — README/
+      BUILD-ISO/TESTING now document the real build order and host
+      packages; the rest still pending.
 
 ## Phase 7 — optional extras: shells
 

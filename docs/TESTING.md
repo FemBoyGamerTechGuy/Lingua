@@ -3,12 +3,44 @@
 Lingua phase 1 is **VM-only by design**: the installer refuses bare metal
 (see SECURITY.md). All testing happens in QEMU/KVM against qcow2 disks.
 
-## Setup
+## The real build order (first run)
 
 ```sh
+make                        # 1. installer binaries (bin/lingua, linguad, GUIs)
+make check                  # 405 unit tests (skip semantics: a missing
+                            # visudo/doas SKIPs visibly, counted in the summary)
+./scripts/build-kernel.sh   # 2. kernel + modules/ (runs its own preflight
+                            #    and kernel-config-check.sh)
+sudo ./scripts/build-iso.sh  # 3. the ISO (root; incremental; --clean for
+                            #    from-scratch; --gtk; --firmware; --arch aarch64)
 ./scripts/make-vdisk.sh --name testdisk --size 40G   # disposable target
-./scripts/run-qemu.sh --iso lingua-7.3.8.iso --disk testdisk.qcow2
+./scripts/run-qemu.sh --iso lingua-7.3.8-x86_64.iso --disk testdisk.qcow2
 ```
+
+Host packages for all of the above (Debian):
+`build-essential libcrypt-dev flex bison bc libelf-dev libssl-dev cpio kmod
+perl python3 rsync xz-utils debootstrap xorriso squashfs-tools curl
+initramfs-tools clang lld llvm nasm mtools make qemu-system-x86 qemu-utils ovmf`.
+
+## Boot smoke test (headless, exit-code driven)
+
+```sh
+./scripts/boot-test.sh lingua-7.3.8-x86_64.iso            # BIOS
+./scripts/boot-test.sh lingua-7.3.8-x86_64.iso --uefi     # + UEFI via OVMF
+./scripts/boot-test.sh lingua-7.3.8-x86_64.iso --timeout 600 --mem 8192
+```
+
+Boots the ISO with `-display none`, captures the serial console to a file
+(limine.conf gives every entry `console=ttyS0,115200`) and waits up to
+`--timeout` seconds (default 300) for **`LINGUA-LIVE-READY`** — printed by
+the live session unit right before the wizard starts. Exit 0 = every
+requested boot path (BIOS, and UEFI with `--uefi`) reached the live
+session; non-zero otherwise, with the last 30 serial lines printed and a
+full log saved next to the ISO (`<iso>-boot-test.log`).
+
+This is the FIRST thing to run after `build-iso.sh`: it catches
+kernel/initramfs/live-boot failures ("ALERT! /live does not exist" style),
+a missing squashfs, and a dead session startup in one shot.
 
 Use `--snapshot` for a throwaway run (disk untouched), omit it to really
 install. `--uefi` for the UEFI path, default is BIOS/SeaBIOS.
@@ -17,11 +49,18 @@ install. `--uefi` for the UEFI path, default is BIOS/SeaBIOS.
 ## Host-side tests (no VM needed)
 
 ```sh
-make check     # 286 unit tests: JSON, profile round-trip + validation rules,
+make check     # 405 unit tests: JSON, profile round-trip + validation rules,
               # catalog data (package names), partition planning, bootloader
               # policy, Limine config syntax, NixOS option names, wifi parse,
-              # world map hit-testing (Paris/Kansas/ocean/wrong-country)
+              # world map hit-testing (Paris/Kansas/ocean/wrong-country),
+              # XBPS_ARCH assignment for the static xbps, visudo/doas
+              # validation (real validators when installed, else visible SKIP)
 ./bin/lingua dryrun profiles/arch-plasma.json   # plan only, prints sfdisk script
+
+# harnesses with no build needed:
+unshare --user --map-root-user --mount --pid --fork \
+    bash tests/mount-safety/run.sh        # 15 checks of the real cleanup code
+bash tests/preflight-kernel/run.sh        # 38 checks of the kernel preflight
 ```
 
 ## GUI smoke test (no VM, no root)
