@@ -162,6 +162,24 @@ Later (unscheduled):
       itself is `[~]` until the user's next run: scripts/boot-test.sh
       exists for exactly that and has NOT been run on real hardware
       (no root/KVM in the dev sandbox).
+* [x] Second real boot run — root-caused the initramfs panic from the
+      2026-12-10 log: init dies right after
+      "Begin: Running /scripts/init-premount ... done" with
+      "Attempted to kill init! exitcode=0x00000200" (status 2 = dash
+      aborting PID 1 on a failed `.` special builtin). Cause: debootstrap's
+      `--include` ASSIGNS `ADDITIONAL` instead of appending (verified in
+      1.0.141 source: `ADDITIONAL="$2"`), so the six `--include=` flags in
+      build-iso.sh installed ONLY the last six packages. live-boot never
+      entered the live root, so /init could not source /scripts/live.
+      Fixed: one `LIVE_PACKAGES` list → one `--include=`; explicit
+      `live-boot-initramfs-tools` (it ships /scripts/live); invalid trixie
+      names corrected (`wpa_supplicant`→`wpasupplicant`; `blkid`/`sfdisk`
+      are not packages); kept live roots are package-checked and healed
+      with apt (no forced re-debootstrap); the built initramfs is
+      hard-checked for `/scripts/live` + the live-boot payload before
+      packing. `tests/iso-packages/run.sh` (23 checks) locks this in;
+      suites green: 404/0/2 unit, 15/15 mount-safety, 38/38 preflight.
+      The BOOT itself stays `[~]` until the next real build+boot run.
 * [ ] Docs pass (JSON-SPEC/PROTOCOL/ARCHITECTURE/SECURITY in sync with
       reality), test coverage for everything added in 3-5 — README/
       BUILD-ISO/TESTING now document the real build order and host

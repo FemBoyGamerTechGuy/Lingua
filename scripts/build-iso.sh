@@ -177,7 +177,7 @@ trap 'exit 143' TERM
 preflight() {
     local missing=0
     local tool
-    local -a tools=(debootstrap xorriso mksquashfs curl tar install
+    local -a tools=(debootstrap xorriso mksquashfs lsinitramfs curl tar install
                     findmnt mount umount mountpoint
                     clang lld llvm nasm mtools make)
     for tool in "${tools[@]}"; do
@@ -266,6 +266,54 @@ chmod 0755 "$STAGE"
 # iso-root/run would never be seen. The live marker is created AT BOOT by
 # the lingua-live-marker systemd unit shipped inside the squashfs (B3).
 
+# ------------------------------------------------------- live root packages
+# KEEP THIS AS ONE --include= LIST. debootstrap's --include ASSIGNS
+# ADDITIONAL; it does not append (verified in debootstrap 1.0.141:
+# `ADDITIONAL="$2"`). Six separate --include flags silently installed only
+# the last six packages — live-boot was never in the live root, so /init
+# could not source /scripts/live and PID 1 died in initramfs
+# ("Attempted to kill init! exitcode=0x00000200").
+#
+# Names are audited against the trixie archive: wpa_supplicant is Debian's
+# wpasupplicant; blkid and sfdisk are not packages (util-linux and fdisk
+# provide the binaries); live-boot-initramfs-tools is listed explicitly
+# because it is the package that actually ships /scripts/live.
+LIVE_PACKAGES=(
+    systemd systemd-sysv locales udev live-boot live-boot-initramfs-tools
+    iproute2 iw wpasupplicant dhcpcd curl ca-certificates
+    parted fdisk e2fsprogs dosfstools btrfs-progs xfsprogs f2fs-tools
+    util-linux mount kmod nano less procps iputils-ping
+    debootstrap arch-install-scripts xorriso squashfs-tools
+    xserver-xorg xinit x11-xserver-utils libxft2 fontconfig
+    fonts-dejavu sudo opendoas passwd initramfs-tools
+)
+LIVE_PACKAGES_CSV="$(IFS=,; echo "${LIVE_PACKAGES[*]}")"
+
+# ensure_live_packages — WORK is kept between runs, so a root built before
+# the include fix (or interrupted mid-debootstrap) must heal instead of
+# silently producing another unbootable ISO. Installing only the missing
+# packages is far cheaper than a fresh debootstrap.
+ensure_live_packages() {
+    local pkg
+    local -a missing=()
+    for pkg in "${LIVE_PACKAGES[@]}"; do
+        chroot "$WORK" dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null \
+            | grep -q 'install ok installed' || missing+=("$pkg")
+    done
+    if [[ ${#missing[@]} -eq 0 ]]; then
+        echo "(live root has all ${#LIVE_PACKAGES[@]} required packages)"
+        return 0
+    fi
+    echo "    live root is missing ${#missing[@]} required package(s) — installing them:"
+    printf '      %s\n' "${missing[@]}"
+    chroot "$WORK" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        DEBIAN_FRONTEND=noninteractive apt-get -y update \
+        || die "apt-get update inside the live root failed (network needed to repair it)"
+    chroot "$WORK" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "${missing[@]}" \
+        || die "installing the missing live-root packages failed (network/mirror?)"
+}
+
 echo "=== 2/7 building live userspace (debootstrap trixie, network) ==="
 # WORK is KEPT between runs; debootstrap only runs when it is absent.
 # Use --clean for a full rebuild.
@@ -288,13 +336,7 @@ if [[ ! -d "${WORK}/etc" ]]; then
     fi
     debootstrap --variant=minbase \
         --components="$COMPONENTS" \
-        --include=systemd,systemd-sysv,locales,udev,live-boot \
-        --include=iproute2,iw,wpa_supplicant,dhcpcd,curl,ca-certificates \
-        --include=parted,fdisk,sfdisk,e2fsprogs,dosfstools,btrfs-progs,xfsprogs,f2fs-tools \
-        --include=util-linux,mount,blkid,kmod,nano,less,procps,iputils-ping \
-        --include=debootstrap,arch-install-scripts,xorriso,squashfs-tools \
-        --include=xserver-xorg,xinit,x11-xserver-utils,libxft2,fontconfig \
-        --include=fonts-dejavu,sudo,opendoas,passwd,initramfs-tools \
+        --include="$LIVE_PACKAGES_CSV" \
         --arch="$DEB_ARCH" \
         trixie "$WORK" "$MIRROR" \
         || die "debootstrap of the live userspace failed (network? mirror?)"
@@ -316,6 +358,7 @@ else
         echo "(--firmware requested but the live-root predates it: run with --clean to rebuild with firmware)"
     fi
 fi
+ensure_live_packages
 
 echo "=== 3/7 bundling install engines (persistent cache: ${CACHE}) ==="
 fetch() {
@@ -538,6 +581,18 @@ mv "${WORK}/boot/initramfs-${VERSION}.img" "${STAGE}/boot/initramfs-${VERSION}.i
     || die "initramfs was not created at ${WORK}/boot/initramfs-${VERSION}.img"
 [[ -s "${STAGE}/boot/initramfs-${VERSION}.img" ]] \
     || die "initramfs file is empty — mkinitramfs did not really succeed"
+
+# Hard guard against the 2026-12-10 boot panic: initramfs-tools' /init
+# sources /scripts/live right after init-premount. If live-boot's backend
+# package is absent, dash aborts PID 1 with status 2 and the kernel panics
+# ("Attempted to kill init! exitcode=0x00000200"). Catch it HERE, not on
+# the user's first boot.
+INITRAMFS_LIST="$(lsinitramfs "${STAGE}/boot/initramfs-${VERSION}.img")" \
+    || die "cannot list the built initramfs (lsinitramfs failed)"
+grep -qx 'scripts/live' <<<"$INITRAMFS_LIST" \
+    || die "initramfs has no /scripts/live — live-boot-initramfs-tools is missing from the live root; live boot would panic in initramfs"
+grep -qx 'usr/lib/live/boot/9990-main.sh' <<<"$INITRAMFS_LIST" \
+    || die "initramfs has no live-boot payload (/usr/lib/live/boot) — the live-boot initramfs hook did not run"
 
 # --- Limine: BUILD FROM SOURCE (A5) --------------------------------------
 # limine-12.x release tarballs contain ONLY source (the prebuilt-binary

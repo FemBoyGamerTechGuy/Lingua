@@ -44,7 +44,7 @@ re-checked (offline re-runs keep working).
 
 ```sh
 make            # bin/lingua, bin/linguad, bin/lingua-gui, bin/lingua-gui-demo
-make check      # 405 unit tests must pass (visudo/doas validation tests
+make check      # 404 unit tests must pass (visudo/doas validation tests
                 # SKIP visibly with a reason + skip count in the summary
                 # when sudo/opendoas is not installed on the host)
 make gui-gtk    # optional: bin/lingua-gui-gtk (needs libgtk-4-dev;
@@ -185,14 +185,19 @@ Stages:
    downloaded; then every download URL is HEAD-checked (cached items
    skipped). Missing tools or dead URLs abort immediately.
 1. Stage tree `iso-root/` (boot/, EFI/BOOT/, lingua-profiles/, live/).
-2. Live userspace: `debootstrap --variant=minbase trixie` with
-   **live-boot** in the package list + the tools the installer drives
-   (parted, sfdisk, mkfs.*, iw, wpa_supplicant, dhcpcd, debootstrap,
-   arch-install-scripts, xorriso, squashfs-tools, initramfs-tools).
-   With `--firmware` the non-free-firmware component is enabled and
-   firmware-linux-free, firmware-misc-nonfree, firmware-realtek and
-   firmware-iwlwifi are added (real hardware; NOT needed for QEMU).
-   **Kept between runs.**
+2. Live userspace: `debootstrap --variant=minbase trixie` with one
+   `--include=` list (`LIVE_PACKAGES` in the script — debootstrap
+   OVERWRITES its include list on repeated flags, so it must stay one
+   flag) containing **live-boot + live-boot-initramfs-tools** and the
+   tools the installer drives (parted/fdisk, mkfs.*, iw, wpasupplicant,
+   dhcpcd, debootstrap, arch-install-scripts, xorriso, squashfs-tools,
+   initramfs-tools, X server/fonts/sudo/opendoas). The list is checked
+   against `dpkg` on every run and missing packages are installed with
+   apt, so a `live-root` kept from an older build heals instead of
+   producing another broken ISO. With `--firmware` the
+   non-free-firmware component is enabled and firmware-linux-free,
+   firmware-misc-nonfree, firmware-realtek and firmware-iwlwifi are
+   added (real hardware; NOT needed for QEMU). **Kept between runs.**
 3. Bundled engines, each checked against what is already in the live
    root and downloaded only through the persistent `build/cache/`:
    **xbps-static** (Void) from `repo-default.voidlinux.org/static`
@@ -207,9 +212,11 @@ Stages:
    built INSIDE the live chroot with `mkinitramfs 7.3.8` (found at
    `/usr/sbin` or `/sbin`, called with a sbin-safe PATH) with live-boot
    installed and OUR module tree bind-mounted at `/lib/modules/7.3.8` —
-   never the host kernel. **Limine v12.11.3** is built from source,
-   binaries cached, + `limine.conf` with `serial: yes` and serial
-   console entries.
+   never the host kernel. The result is hard-checked with `lsinitramfs`
+   for `/scripts/live` and the live-boot payload (without them PID 1
+   dies sourcing the missing script and the kernel panics). **Limine
+   v12.11.3** is built from source, binaries cached, + `limine.conf`
+   with `serial: yes` and serial console entries.
 6. Live userspace squashed into `iso-root/live/filesystem.squashfs`
    (`-e proc -e sys -e dev -e run -e boot`, `-no-xattrs`, `-comp xz`).
 7. `xorriso -as mkisofs` hybrid BIOS+UEFI image (Rock Ridge only —

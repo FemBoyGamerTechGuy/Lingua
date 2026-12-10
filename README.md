@@ -92,7 +92,7 @@ always get the latest stable system from your distro's mirrors.
 
 ```sh
 make            # bin/lingua, bin/linguad, bin/lingua-gui, bin/lingua-gui-demo
-make check      # unit tests (405 tests; visudo/doas checks SKIP visibly
+make check      # unit tests (404 tests; visudo/doas checks SKIP visibly
                 # when the validator is not installed on the host)
 make gui-gtk    # optional GTK4 wizard (needs libgtk-4-dev; skips cleanly)
 ```

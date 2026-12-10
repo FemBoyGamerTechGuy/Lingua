@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # preflight-kernel-test.sh — exercise build-kernel.sh's preflight() in isolation.
-# NOTE: this sandbox genuinely lacks flex/bison/bc/cpio/kmod and libelf headers,
-# so "preflight fails here" is the CORRECT outcome and is asserted as such.
+# This harness is HERMETIC: it simulates the missing tools/headers itself
+# instead of assuming the host lacks them (the real build host has them all).
 set -u
 
 PF_SRC="$(cd "$(dirname "$0")/../.." && pwd)/scripts/build-kernel.sh"
@@ -16,14 +16,36 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ok: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL: $1"; }
 
-echo "== T1: real host (sandbox) — correctly reports what THIS host lacks =="
-( source /tmp/pf.sh; preflight ) >/tmp/t1.log 2>&1; rc=$?
-[[ $rc -eq 1 ]] && ok "rc=1: sandbox lacks kernel tools, preflight catches it" || bad "rc=$rc on a tool-less host?"
+echo "== T1: simulated host missing the kernel-only tools + libelf headers =="
+# hermetic host: base tools fake-pass, the five kernel-only tools absent, and
+# a gcc that accepts <openssl/ssl.h> but rejects <libelf.h>/<gelf.h>.
+rm -rf /tmp/pf-t1 /tmp/pf-t1bin && mkdir -p /tmp/pf-t1bin
+for t in curl xz tar make perl python3 rsync; do
+    printf '#!/bin/sh\nexit 0\n' > /tmp/pf-t1bin/$t && chmod +x /tmp/pf-t1bin/$t
+done
+cat > /tmp/pf-t1bin/gcc <<'EOF'
+#!/bin/sh
+# pretend libelf is missing; openssl (and everything else) compiles fine
+case " $* " in
+*" -fsyntax-only "*)
+    input="$(/bin/cat)"
+    case "$input" in
+    *gelf.h*|*libelf.h*) exit 1 ;;
+    *) exit 0 ;;
+    esac
+    ;;
+esac
+exec /usr/bin/gcc "$@"
+EOF
+chmod +x /tmp/pf-t1bin/gcc
+( export PATH=/tmp/pf-t1bin
+  source /tmp/pf.sh; preflight ) >/tmp/t1.log 2>&1; rc=$?
+[[ $rc -eq 1 ]] && ok "rc=1: simulated host lacks kernel tools, preflight catches it" || bad "rc=$rc on a tool-less host?"
 for tool in flex bison bc cpio kmod; do
     grep -q "missing host tool: ${tool}\$" /tmp/t1.log && ok "reports ${tool}" || bad "did not report ${tool}"
 done
 grep -q "libelf headers not usable" /tmp/t1.log && ok "libelf correctly reported missing" || bad "libelf miss not caught"
-grep -q "libssl headers not usable" /tmp/t1.log && bad "libssl FALSELY reported missing (openssl present here)" || ok "libssl not falsely flagged"
+grep -q "libssl headers not usable" /tmp/t1.log && bad "libssl FALSELY reported missing (fake gcc accepts it)" || ok "libssl not falsely flagged"
 grep -q "apt install" /tmp/t1.log && ok "Debian-family line printed (detected from os-release)" || bad "no apt line"
 
 echo

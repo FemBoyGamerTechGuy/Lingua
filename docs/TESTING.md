@@ -7,7 +7,7 @@ Lingua phase 1 is **VM-only by design**: the installer refuses bare metal
 
 ```sh
 make                        # 1. installer binaries (bin/lingua, linguad, GUIs)
-make check                  # 405 unit tests (skip semantics: a missing
+make check                  # 404 unit tests (skip semantics: a missing
                             # visudo/doas SKIPs visibly, counted in the summary)
 ./scripts/build-kernel.sh   # 2. kernel + modules/ (runs its own preflight
                             #    and kernel-config-check.sh)
@@ -49,7 +49,7 @@ install. `--uefi` for the UEFI path, default is BIOS/SeaBIOS.
 ## Host-side tests (no VM needed)
 
 ```sh
-make check     # 405 unit tests: JSON, profile round-trip + validation rules,
+make check     # 404 unit tests: JSON, profile round-trip + validation rules,
               # catalog data (package names), partition planning, bootloader
               # policy, Limine config syntax, NixOS option names, wifi parse,
               # world map hit-testing (Paris/Kansas/ocean/wrong-country),
@@ -61,6 +61,9 @@ make check     # 405 unit tests: JSON, profile round-trip + validation rules,
 unshare --user --map-root-user --mount --pid --fork \
     bash tests/mount-safety/run.sh        # 15 checks of the real cleanup code
 bash tests/preflight-kernel/run.sh        # 38 checks of the kernel preflight
+bash tests/iso-packages/run.sh            # 23 checks of the live-root package
+                                          # list (single --include=, real
+                                          # package names, initramfs guard)
 ```
 
 ## GUI smoke test (no VM, no root)
