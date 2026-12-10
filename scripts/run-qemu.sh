@@ -25,7 +25,7 @@ CORES="4"
 SNAPSHOT=""
 SERIAL=""
 KVM=""
-DISPLAY="-display gtk"
+QDISPLAY="-display gtk"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
         --mem)     MEM="$2"; shift 2 ;;
         --cores)   CORES="$2"; shift 2 ;;
         --snapshot) SNAPSHOT="-snapshot"; shift ;;
-        --serial)  SERIAL="1"; DISPLAY="-nographic"; shift ;;
+        --serial)  SERIAL="1"; QDISPLAY="-nographic"; shift ;;
         --kvm)     KVM="1"; shift ;;
         -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         *) echo "unknown arg: $1" >&2; exit 1 ;;
@@ -96,6 +96,6 @@ exec "$QEMU" \
     "${BIOS_ARGS[@]}" \
     "${NET[@]}" \
     $SNAPSHOT \
-    $DISPLAY \
     -serial mon:stdio \
+    $QDISPLAY \
     $EXTRA
