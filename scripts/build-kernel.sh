@@ -12,6 +12,8 @@
 # Usage: ./scripts/build-kernel.sh [--version 7.3.8] [--jobs N] [--out DIR]
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 VERSION="7.3.8"
 JOBS="$(nproc 2>/dev/null || echo 4)"
 OUT_DIR="$(pwd)/build"
@@ -210,7 +212,7 @@ make olddefconfig
 # scripts/kernel-config-check.sh does the checking (also usable standalone
 # against an extracted /proc/config.gz or any .config).
 CHECKER="${OUT_DIR}/linux-${VERSION}/../kernel-config-check.sh"
-[[ -f "$CHECKER" ]] || CHECKER="$(dirname "${BASH_SOURCE[0]}")/kernel-config-check.sh"
+[[ -f "$CHECKER" ]] || CHECKER="${SCRIPT_DIR}/kernel-config-check.sh"
 if [[ -f "$CHECKER" ]]; then
     bash "$CHECKER" .config || exit 1
 else
@@ -219,7 +221,31 @@ fi
 
 echo
 echo "=== building with ${JOBS} jobs (this takes a while) ==="
-make -j"${JOBS}"
+# KALLSYMS_EXTRA_PASS: the final vmlinux link occasionally dies with
+# "Inconsistent kallsyms data" (symbol offsets shift between passes);
+# the kernel's own Makefile suggests this exact workaround.
+#
+# Retries: Debian trixie's binutils 2.44 ld is FLAKY on this kernel's
+# final link — it segfaults in libbfd or reports bogus "relocation
+# truncated to fit" errors nondeterministically (same inputs, same
+# command: one run crashes, the next produces a good vmlinux). The
+# compile itself is done by then; re-running make only redoes the links.
+# Retry the make instead of failing a 20-minute build on a linker bug.
+make_kernel() {
+    make -j"${JOBS}" KALLSYMS_EXTRA_PASS=1
+}
+attempt=1
+while ! make_kernel; do
+    if (( attempt >= 4 )); then
+        die "kernel build failed 4 times — if the last error is a segfault or bogus relocation error in ld, it is the binutils 2.44 bug (try installing a newer binutils or building on another distro)"
+    fi
+    echo
+    echo "!!! make failed (attempt ${attempt}/4) — retrying."
+    echo "    If the error was a segfault/assertion/truncated relocation in ld,"
+    echo "    that is the known flaky binutils 2.44 link; the retry usually succeeds."
+    attempt=$((attempt + 1))
+    sleep 2
+done
 
 echo
 echo "=== kernel artifacts ==="

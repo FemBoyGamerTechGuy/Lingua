@@ -15,4 +15,6 @@
 # Test artifacts
 /tests/out/
 *.tap
+# boot-test.sh writes <iso>-boot-test.log next to the ISO
+*-boot-test.log
 core*

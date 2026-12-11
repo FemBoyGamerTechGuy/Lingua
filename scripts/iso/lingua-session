@@ -20,6 +20,14 @@ done
 echo
 echo "LINGUA-LIVE-READY (session=${SESSION})"
 echo
+# The unit runs this on /dev/tty1, but boot-test.sh (and anyone on a
+# serial console) reads ttyS0. Also write the marker to /dev/console:
+# the kernel maps it to the LAST console= on the cmdline, which
+# limine.conf sets to ttyS0.
+if [ -w /dev/console ]; then
+    printf '\nLINGUA-LIVE-READY (session=%s)\n\n' "$SESSION" \
+        > /dev/console 2>/dev/null || true
+fi
 
 if [ "$SESSION" = "gui" ] && [ -x /usr/bin/lingua-desktop ]; then
     exec /usr/bin/lingua-desktop

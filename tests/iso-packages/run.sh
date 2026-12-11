@@ -60,6 +60,63 @@ grep -q '^ensure_live_packages()' "$SCRIPT" \
     || bad "ensure_live_packages missing"
 
 echo
+echo "== T5: live-session paths match live-boot (Debian 13) =="
+# live-boot 1:20250815 mounts its overlay at /run/live/overlay; older
+# releases used /run/overlay.
+# "|" is a TRIGGER prefix (ORed among trigger conditions), not "OR with
+# the previous line": prefixing only one path made systemd AND them, so
+# the marker unit was skipped and /run/lingua-live{,-device} never
+# existed (the installer then cannot detect the live medium). Both paths
+# must carry the prefix.
+grep -q 'ConditionPathExists=|/run/live/overlay' "$SCRIPT" \
+    && ok "marker unit trigger accepts /run/live/overlay" \
+    || bad "marker unit does not accept live-boot's /run/live/overlay"
+grep -q 'ConditionPathExists=|/run/overlay' "$SCRIPT" \
+    && ok "marker unit trigger accepts legacy /run/overlay" \
+    || bad "legacy overlay path is not a trigger condition (unit would be ANDed and skipped)"
+MARKER="$(cd "$(dirname "$0")/../.." && pwd)/scripts/iso/lingua-live-marker"
+grep -q '/run/live/overlay' "$MARKER" \
+    && ok "marker script looks at /run/live/overlay" \
+    || bad "marker script still only knows /run/overlay"
+
+echo
+echo "== T6: the live root carries the virtual-fs mountpoints =="
+# The squashfs -e list drops /dev /proc /sys /run contents; initramfs-tools
+# moves the initramfs's virtual filesystems onto ${rootmnt}, so the empty
+# dirs must exist in the image or PID 1 dies ("mount point does not exist"
+# -> cannot open /root/dev/console -> kernel panic).
+SQ="$(sed -n '/^mksquashfs /,/die "mksquashfs/p' "$SCRIPT" | head -20)"
+for mnt in dev proc sys run; do
+    grep -q -- "-p '${mnt} d " <<<"$SQ" \
+        && ok "squashfs recreates /${mnt} as an empty dir" \
+        || bad "squashfs does not recreate /${mnt}"
+done
+# mksquashfs ignores -p placed after -e (the exclude list swallows it) —
+# the pseudo-dirs must come first.
+p_line=$(grep -n -- "-p 'dev d " <<<"$SQ" | cut -d: -f1)
+e_line=$(grep -n -- '-e proc' <<<"$SQ" | cut -d: -f1)
+if [[ -n "$p_line" && -n "$e_line" && "$p_line" -lt "$e_line" ]]; then
+    ok "-p comes before -e (mksquashfs requires this order)"
+else
+    bad "-p must come before -e or mksquashfs ignores the pseudo-dirs"
+fi
+grep -q "squashfs is missing /" "$SCRIPT" \
+    && ok "build fails if a mountpoint is missing from the squashfs" \
+    || bad "no post-mksquashfs mountpoint guard"
+# -e consumes every following argument as an exclude pattern: it must be
+# the LAST option or -noappend/-comp xz are silently ignored.
+n_line=$(grep -n -- '-noappend' <<<"$SQ" | cut -d: -f1)
+if [[ -n "$n_line" && -n "$e_line" && "$n_line" -lt "$e_line" ]]; then
+    ok "-noappend/-comp precede -e (not swallowed by the exclude list)"
+else
+    bad "-e must be the last mksquashfs option or options after it are lost"
+fi
+SESSION="$(cd "$(dirname "$0")/../.." && pwd)/scripts/iso/lingua-session"
+grep -q '/dev/console' "$SESSION" \
+    && ok "READY marker is also written to /dev/console (serial)" \
+    || bad "READY marker only reaches tty1 — boot-test.sh reads serial"
+
+echo
 echo "==============================="
 echo "PASS=$PASS FAIL=$FAIL"
 exit $((FAIL>0 ? 1 : 0))

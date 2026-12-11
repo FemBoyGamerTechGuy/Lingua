@@ -158,10 +158,8 @@ Later (unscheduled):
       chowned to $SUDO_USER/$DOAS_USER at the end and on failure;
       every download URL HEAD-checked in preflight (cached items
       skipped). `[x]` = every fix is unit-tested where testable
-      (405/0/1 suite, 15/15 mount-safety, 38/38 preflight) — the BOOT
-      itself is `[~]` until the user's next run: scripts/boot-test.sh
-      exists for exactly that and has NOT been run on real hardware
-      (no root/KVM in the dev sandbox).
+      (405/0/1 suite, 15/15 mount-safety, 38/38 preflight). The BOOT
+      itself was verified by the third boot run below (2026-12-10).
 * [x] Second real boot run — root-caused the initramfs panic from the
       2026-12-10 log: init dies right after
       "Begin: Running /scripts/init-premount ... done" with
@@ -177,9 +175,34 @@ Later (unscheduled):
       are not packages); kept live roots are package-checked and healed
       with apt (no forced re-debootstrap); the built initramfs is
       hard-checked for `/scripts/live` + the live-boot payload before
-      packing. `tests/iso-packages/run.sh` (23 checks) locks this in;
+      packing. `tests/iso-packages/run.sh` (34 checks) locks this in;
       suites green: 404/0/2 unit, 15/15 mount-safety, 38/38 preflight.
-      The BOOT itself stays `[~]` until the next real build+boot run.
+      The next real build+boot run (below) booted successfully.
+* [x] Third real boot run (2026-12-10) — the rebuilt ISO finally reached
+      `LINGUA-LIVE-READY` on BOTH firmwares (BIOS 14s, UEFI/OVMF 17s).
+      It exposed two more boot bugs, both fixed: (1) mksquashfs excluded
+      /dev /proc /sys /run, so live-boot's init-bottom mount points were
+      missing and run-init panicked ("Attempted to kill init!"). They
+      are now recreated with `-p` pseudo-dirs BEFORE `-e` — and `-e`
+      must stay LAST because it greedily consumes every following
+      argument (append/compression options moved ahead of it); a build
+      guard fails if a mountpoint is absent from the finished squashfs,
+      with the unsquashfs listing captured once (SIGPIPE + pipefail made
+      the check flaky). (2) the READY marker only went to tty1, i.e.
+      invisible on the serial test console; lingua-session now writes it
+      to /dev/console as well. Also fixed boot-test.sh's mode
+      (100644→100755).
+* [x] Fourth real boot run (2026-12-11) — fixed the live marker unit
+      being silently skipped: `ConditionPathExists=|/run/overlay` did
+      not OR with the previous line because `|` marks a TRIGGER
+      condition (trigger conditions OR among themselves; plain ones are
+      still ANDed). systemd 257 reported ConditionResult=no, so
+      /run/lingua-live{,-device} never existed and the installer could
+      offer the live medium as a target. Both overlay paths now carry
+      the `|` prefix. Rebuilt ISO: BIOS READY 15s, UEFI READY 17s; a
+      serial shell confirms lingua-live-marker `active` with
+      ConditionResult=yes, /run/lingua-live and /run/lingua-live-device
+      (=/dev/sr0) created at boot, and `/` on the live overlay.
 * [ ] Docs pass (JSON-SPEC/PROTOCOL/ARCHITECTURE/SECURITY in sync with
       reality), test coverage for everything added in 3-5 — README/
       BUILD-ISO/TESTING now document the real build order and host

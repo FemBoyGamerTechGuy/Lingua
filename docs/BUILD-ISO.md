@@ -125,6 +125,17 @@ commands.
   dracut syntax that Debian's initramfs-tools does not understand and
   was the cause of the original "ALERT! live:LABEL=LINGUA does not
   exist" boot failure
+* the squashfs must still contain the **empty mountpoint directories**
+  `/dev`, `/proc`, `/sys`, `/run` even though their contents are
+  excluded: initramfs-tools' `init-bottom` moves `/dev`, `/run`, `/sys`
+  (and `/init` moves `/proc`) onto `${rootmnt}`, and `run-init` opens
+  `${rootmnt}/dev/console`. Without the dirs PID 1 panics with
+  "mount point does not exist". `build-iso.sh` recreates them with
+  mksquashfs `-p` pseudo-dirs and hard-fails if any is absent from the
+  finished image. mksquashfs's `-e` consumes every argument after it as
+  an exclude pattern, so `-p`/`-noappend`/`-comp xz` must all precede it
+  — with the old order the image was gzip and appended to instead of
+  rebuilt
 * `live-boot` mounts the squashfs and puts a writable tmpfs overlay on
   it (kernel `OVERLAY_FS` + `BLK_DEV_LOOP` are required — verified by
   kernel-config-check.sh)
@@ -138,7 +149,13 @@ commands.
   `/run/lingua-live-device` AT BOOT (`/run` is tmpfs — the old
   build-time marker never existed at runtime). The device file is what
   `backend/disks.c` reads to exclude the boot medium from the install
-  target list.
+  target list. The unit is conditioned on `/run/live/overlay` (where
+  live-boot 1:20250815 puts the writable overlay; older live-boot used
+  `/run/overlay`). Both lines must use the `|` **trigger** prefix — it
+  ORs trigger conditions but does not OR with the previous line, so
+  prefixing only one made systemd AND the two paths and skip the unit
+  (marker files then missing, so the installer might list the live
+  medium as an install target).
 * `linguad.service` starts the privileged backend on `/run/linguad.sock`
 * `lingua-session.service` reads `lingua.session=gui|cli` from
   `/proc/cmdline` and starts either `lingua-desktop` (backend + X11

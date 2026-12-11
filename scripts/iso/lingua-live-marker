@@ -16,8 +16,9 @@ set -eu
 : > /run/lingua-live
 
 DEV=""
-# live-boot mounts the medium under /run/live or /lib/live/mount/medium;
-# /run/overlay is the rootfs overlay live-boot sets up.
+# live-boot mounts the medium under /run/live/medium or /lib/live/mount/medium;
+# /run/live/overlay is the rootfs overlay live-boot sets up (older live-boot
+# releases used /run/overlay — check both).
 for f in /run/live/medium /lib/live/mount/medium; do
     if [ -e "$f" ]; then
         # findmnt on the mountpoint gives the backing device
@@ -26,6 +27,9 @@ for f in /run/live/medium /lib/live/mount/medium; do
     fi
 done
 # fall back: which device holds the /live/filesystem.squashfs mount
+if [ -z "$DEV" ]; then
+    DEV=$(findmnt -n -o SOURCE /run/live/overlay 2>/dev/null || true)
+fi
 if [ -z "$DEV" ]; then
     DEV=$(findmnt -n -o SOURCE /run/overlay 2>/dev/null || true)
 fi

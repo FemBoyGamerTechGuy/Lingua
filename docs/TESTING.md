@@ -61,9 +61,11 @@ make check     # 404 unit tests: JSON, profile round-trip + validation rules,
 unshare --user --map-root-user --mount --pid --fork \
     bash tests/mount-safety/run.sh        # 15 checks of the real cleanup code
 bash tests/preflight-kernel/run.sh        # 38 checks of the kernel preflight
-bash tests/iso-packages/run.sh            # 23 checks of the live-root package
+bash tests/iso-packages/run.sh            # 34 checks of the live-root package
                                           # list (single --include=, real
-                                          # package names, initramfs guard)
+                                          # package names, initramfs guard,
+                                          # live-boot overlay paths, squashfs
+                                          # virtual-fs mountpoints)
 ```
 
 ## GUI smoke test (no VM, no root)

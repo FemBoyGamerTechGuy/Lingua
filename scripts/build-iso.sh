@@ -177,9 +177,10 @@ trap 'exit 143' TERM
 preflight() {
     local missing=0
     local tool
-    local -a tools=(debootstrap xorriso mksquashfs lsinitramfs curl tar install
+    local -a tools=(debootstrap xorriso mksquashfs unsquashfs lsinitramfs
+                    curl tar install
                     findmnt mount umount mountpoint
-                    clang lld llvm nasm mtools make)
+                    clang lld llvm-objcopy nasm mtools make)
     for tool in "${tools[@]}"; do
         if ! command -v "$tool" >/dev/null 2>&1; then
             echo "PREFLIGHT: missing host tool: ${tool}" >&2
@@ -440,7 +441,18 @@ cat > "${WORK}/etc/systemd/system/lingua-live-marker.service" <<'EOF'
 [Unit]
 Description=Lingua live marker (/run/lingua-live + boot device for the installer)
 After=local-fs.target
-ConditionPathExists=/run/overlay
+# live-boot (Debian 13, 1:20250815) mounts the writable overlay at
+# /run/live/overlay; older releases used /run/overlay. Either one proves
+# we are the live system.
+#
+# Careful: "|" marks a TRIGGER condition (all trigger conditions are
+# ORed; plain conditions are still ANDed). BOTH lines need the prefix —
+# with only the second one prefixed, systemd ANDs them, fails the unit
+# and silently skips the marker (real boot run, 2026-12-10). A skipped
+# marker also leaves /run/lingua-live-device missing, so the installer
+# could offer the live medium itself as an install target.
+ConditionPathExists=|/run/live/overlay
+ConditionPathExists=|/run/overlay
 
 [Service]
 Type=oneshot
@@ -683,12 +695,35 @@ echo "=== 6/7 packing live userspace (squashfs, xz) ==="
 # live-boot looks for /live/filesystem.squashfs on the medium (manpage:
 # "Example file structure: /live/filesystem.squashfs"). -no-xattrs kills
 # the posix_acl warnings; xz halves the size vs gzip.
+#
+# The -e list drops the build-time /dev /proc /sys /run /boot CONTENTS,
+# but initramfs-tools' init-bottom moves the initramfs's /dev, /run and
+# /sys onto ${rootmnt}, and /init moves /proc — if the mountpoint
+# DIRECTORIES are not in the image, that fails ("mount: /root/dev:
+# mount point does not exist"), run-init cannot open ${rootmnt}/dev/console
+# and PID 1 dies with a kernel panic (real boot failure 2026-12-10).
+# -p recreates them as empty dirs. mksquashfs's -e is greedy: it consumes
+# EVERY argument after it as an exclude pattern, silently swallowing
+# -noappend/-comp xz (the old order produced an appending, gzip image).
+# So all options go first, -e is last.
 mkdir -p "${STAGE}/live"
 mksquashfs "$WORK" "${STAGE}/live/filesystem.squashfs" \
-    -e proc -e sys -e dev -e run -e boot \
+    -p 'dev d 0755 0 0' -p 'proc d 0555 0 0' \
+    -p 'sys d 0555 0 0' -p 'run d 0755 0 0' \
     -noappend -no-xattrs -comp xz \
+    -e proc -e sys -e dev -e run -e boot \
     || die "mksquashfs of the live userspace failed"
 [[ -s "${STAGE}/live/filesystem.squashfs" ]] || die "squashfs image is empty"
+# Hard guard: the live root MUST carry the virtual-fs mountpoints.
+# Capture the listing once: piping unsquashfs into `grep -q` makes grep
+# exit on the first match, unsquashfs die of SIGPIPE, and `set -o pipefail`
+# then fails the build despite the match.
+SQUASH_LIST="$(unsquashfs -l "${STAGE}/live/filesystem.squashfs" 2>/dev/null)" \
+    || die "cannot list the squashfs image (unsquashfs failed)"
+for mnt in dev proc sys run; do
+    grep -qx "squashfs-root/${mnt}" <<<"$SQUASH_LIST" \
+        || die "squashfs is missing /${mnt} — initramfs cannot move the virtual filesystems onto the root and PID 1 will panic"
+done
 
 echo "=== 7/7 xorriso (hybrid BIOS+UEFI ISO with Limine) ==="
 # -J (Joliet) dropped: it only produces warnings for the long Nix store
