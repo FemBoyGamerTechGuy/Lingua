@@ -105,9 +105,14 @@ no releases. Per the decision rule, phase 5 therefore uses GTK4.
       pending.
 * [x] Keep the old X11 GUI working until parity is proven — X11 GUI is
       still the default; both smokes green.
-* [ ] Check the ISO still builds and boots with GTK4; report the size
-      increase — preliminary numbers in docs/PHASE5-GTK.md (~190 MB
-      library closure); real ISO build needs the root build host.
+* [x] Check the ISO still builds and boots with GTK4; report the size
+      increase — built on the root host (GTK 4.18.6, xz squashfs) and
+      booted under QEMU/KVM with a virtio GPU: serial
+      `lingua.session=gtk` + READY, Xorg + `/usr/bin/lingua-gui-gtk`
+      running, framebuffer screendump shows the wizard. Real ISO size
+      540,686,336 bytes vs 480,188,416 non-GTK = +57.7 MiB (see
+      docs/PHASE5-GTK.md). The shipped ISO keeps the X11 entry as
+      default; the GTK4 entry is #2 and selected by `lingua.session=gtk`.
 
 Later (unscheduled):
 
@@ -175,7 +180,7 @@ Later (unscheduled):
       are not packages); kept live roots are package-checked and healed
       with apt (no forced re-debootstrap); the built initramfs is
       hard-checked for `/scripts/live` + the live-boot payload before
-      packing. `tests/iso-packages/run.sh` (34 checks) locks this in;
+      packing. `tests/iso-packages/run.sh` (43 checks) locks this in;
       suites green: 404/0/2 unit, 15/15 mount-safety, 38/38 preflight.
       The next real build+boot run (below) booted successfully.
 * [x] Third real boot run (2026-12-10) — the rebuilt ISO finally reached

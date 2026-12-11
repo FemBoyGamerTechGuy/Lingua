@@ -14,6 +14,20 @@ DAEMON=/usr/sbin/linguad
 GUI=/usr/bin/lingua-gui
 LIVE_USER=lingua
 
+# lingua.session=gtk selects the phase-5 GTK4 wizard; the X11/Xft wizard
+# stays the default for lingua.session=gui. A GTK request on an ISO built
+# without --gtk (binary missing) falls back to the X11 wizard with a
+# warning instead of dropping the user to a text console.
+if [ "${LINGUA_SESSION:-gui}" = "gtk" ]; then
+    if [ -x /usr/bin/lingua-gui-gtk ]; then
+        GUI=/usr/bin/lingua-gui-gtk
+    else
+        echo "lingua-desktop: lingua-gui-gtk not bundled — using the X11 wizard" >&2
+    fi
+fi
+# read by lingua-desktop-session after startx drops to the live user
+export LINGUA_GUI_BIN="$GUI"
+
 # --- 1. backend as root -------------------------------------------------
 if [ "$(id -u)" -eq 0 ]; then
     if [ -x "$DAEMON" ]; then

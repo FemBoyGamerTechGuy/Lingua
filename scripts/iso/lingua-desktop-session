@@ -19,5 +19,6 @@ if command -v xrandr >/dev/null 2>&1; then
     xrandr --size 1024x768 2>/dev/null || true
 fi
 
-# the GUI itself (unprivileged; talks to /run/linguad.sock)
-exec /usr/bin/lingua-gui
+# the GUI itself (unprivileged; talks to /run/linguad.sock). The parent
+# (lingua-desktop) picks X11 or GTK4 and exports LINGUA_GUI_BIN.
+exec "${LINGUA_GUI_BIN:-/usr/bin/lingua-gui}"

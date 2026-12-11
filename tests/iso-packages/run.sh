@@ -58,6 +58,9 @@ grep -q "ensure_live_packages$" "$SCRIPT" \
 grep -q '^ensure_live_packages()' "$SCRIPT" \
     && ok "ensure_live_packages is defined" \
     || bad "ensure_live_packages missing"
+grep -q -- '--fix-broken install' "$SCRIPT" \
+    && ok "kept roots are repaired before installing (dpkg half-configured)" \
+    || bad "no --fix-broken repair: a failed debootstrap cannot self-heal"
 
 echo
 echo "== T5: live-session paths match live-boot (Debian 13) =="
@@ -115,6 +118,37 @@ SESSION="$(cd "$(dirname "$0")/../.." && pwd)/scripts/iso/lingua-session"
 grep -q '/dev/console' "$SESSION" \
     && ok "READY marker is also written to /dev/console (serial)" \
     || bad "READY marker only reaches tty1 — boot-test.sh reads serial"
+
+echo
+echo "== T7: the GTK4 wizard is wired into the live session =="
+# The binary alone is not enough: the minbase live root has no libgtk-4,
+# and the session scripts used to hardcode the X11 wizard.
+grep -q 'LIVE_PACKAGES+=(libgtk-4-1)' "$SCRIPT" \
+    && ok "--gtk installs the GTK4 runtime into the live root" \
+    || bad "--gtk bundles the binary but not libgtk-4-1 (it cannot start)"
+grep -q 'LIVE_PACKAGES+=(dbus dbus-x11)' "$SCRIPT" \
+    && ok "--gtk installs dbus (dconf-service cannot configure without it)" \
+    || bad "dbus missing: debootstrap aborts configuring dconf-service"
+grep -Fq 'lingua.session=gtk) SESSION="gtk"' "$SESSION" \
+    && ok "session selector understands lingua.session=gtk" \
+    || bad "lingua.session=gtk is not parsed"
+grep -Fq 'LINGUA_SESSION="$SESSION"' "$SESSION" \
+    && ok "selector passes the chosen GUI to lingua-desktop" \
+    || bad "LINGUA_SESSION is not exported"
+DESKTOP="$(cd "$(dirname "$0")/../.." && pwd)/scripts/iso/lingua-desktop"
+grep -Fq 'GUI=/usr/bin/lingua-gui-gtk' "$DESKTOP" \
+    && ok "lingua-desktop selects the GTK4 binary" \
+    || bad "lingua-desktop never selects lingua-gui-gtk"
+grep -q 'export LINGUA_GUI_BIN=' "$DESKTOP" \
+    && ok "desktop hands the chosen binary to the X session" \
+    || bad "LINGUA_GUI_BIN is not exported"
+DSESSION="$(cd "$(dirname "$0")/../.." && pwd)/scripts/iso/lingua-desktop-session"
+grep -Fq 'LINGUA_GUI_BIN:-/usr/bin/lingua-gui' "$DSESSION" \
+    && ok "session script honors LINGUA_GUI_BIN (X11 fallback)" \
+    || bad "desktop-session still hardcodes lingua-gui"
+grep -Fq 'lingua.session=gtk' "$SCRIPT" \
+    && ok "ISO boot menu has a GTK4 entry" \
+    || bad "no GTK4 boot entry"
 
 echo
 echo "==============================="

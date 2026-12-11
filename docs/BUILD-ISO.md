@@ -104,6 +104,8 @@ kernel.org.
 ```sh
 sudo ./scripts/build-iso.sh                 # or: doas ./scripts/build-iso.sh
 sudo ./scripts/build-iso.sh --gtk           # ALSO bundle the GTK4 wizard
+                                            # (binary + libgtk-4-1 runtime +
+                                            # dbus + a "GUI, GTK4" boot entry)
 sudo ./scripts/build-iso.sh --firmware      # ALSO ship real-hardware firmware
 sudo ./scripts/build-iso.sh --clean         # full rebuild: wipes live-root
                                             # + engine cache + stage tree
@@ -157,9 +159,10 @@ commands.
   (marker files then missing, so the installer might list the live
   medium as an install target).
 * `linguad.service` starts the privileged backend on `/run/linguad.sock`
-* `lingua-session.service` reads `lingua.session=gui|cli` from
+* `lingua-session.service` reads `lingua.session=gui|gtk|cli` from
   `/proc/cmdline` and starts either `lingua-desktop` (backend + X11
-  wizard on tty1) or the CLI wizard; it prints
+  wizard on tty1, or the GTK4 wizard when `gtk` is selected and the ISO
+  was built with `--gtk`) or the CLI wizard; it prints
   **`LINGUA-LIVE-READY`** right before the session starts —
   `scripts/boot-test.sh` greps for that line
 * autologin (root) on tty1 and on the serial console via getty

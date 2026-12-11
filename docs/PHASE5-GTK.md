@@ -65,9 +65,40 @@ Shrink levers, measured/verified where noted:
 - Fonts are shared: both stacks read the same fontconfig set
   (fonts-dejavu on the ISO) — counted once, not per GUI.
 
-Bottom line: bundling the GTK wizard costs ~10-14 MiB on the ISO, not
-hundreds. The X11 GUI stays the default until the parity checklist is
-done; `--gtk` is opt-in.
+Bottom line: the wizard's own libraries cost ~10-14 MiB, but the full
+`--gtk` live ISO costs more because apt also pulls the runtime
+dependency chain (dbus for dconf-service, mesa DRI/LLVM for libgl,
+adwaita icons, extra fonts). See the real build below. The X11 GUI
+stays the default until the parity checklist is done; `--gtk` is
+opt-in.
+
+## Real ISO build + boot — MEASURED (2026-12-11)
+
+Built on the root build host with `doas ./scripts/build-iso.sh --gtk`
+(trixie userspace, GTK 4.18.6, xz squashfs). The wizard binary
+`/usr/bin/lingua-gui-gtk` and `libgtk-4.so.1` are inside the squashfs;
+Limine has a `/Lingua Live Installer (GUI, GTK4)` entry (menu #2; the X11
+GUI stays #1/default). `lingua.session=gtk` selects it.
+
+| image | bytes | delta |
+|-------|-------|-------|
+| last non-GTK ISO | 480,188,416 | — |
+| `--gtk` ISO | 540,686,336 | **+60,497,920 (+57.7 MiB)** |
+
+The bigger real delta is the distro dependency chain, not the wizard:
+debootstrap pulls `libgtk-4-1`'s recommends (libgl1-mesa-dri,
+libllvm19, mesa-libgallium, adwaita-icon-theme, fonts-dejavu-extra)
+plus `dbus` (dconf-service cannot configure without a session-bus
+provider). A `--no-install-recommends` debootstrap or a slimmer
+recommends set is the lever if the size matters.
+
+Boot verification: a throwaway copy of the ISO with `default_entry: 2`
+was booted under QEMU/KVM with a virtio GPU. Serial showed
+`lingua.session=gtk` and `LINGUA-LIVE-READY (session=gtk)`;
+`Xorg` and `/usr/bin/lingua-gui-gtk` were running in the session
+cgroup, and a framebuffer screendump showed the rendered GTK4 wizard
+(1024x768, 100% non-black, 276 sampled colours). The official ISO's
+default X11 entry still boots: BIOS READY 16s, UEFI READY 18s.
 
 ## Parity checklist before the X11 GUI is removed
 
@@ -76,6 +107,7 @@ done; `--gtk` is opt-in.
 * [x] last-three-page capture sync fixed — was three stacked bugs (wrong
       socket env, malformed hash JSON, goto-without-rebuild), none of them
       rendering; 12/12 pixel-unique, deterministic across 3 runs
-* [ ] real ISO build + boot with the GTK4 wizard (needs the root build
-      host; report the ISO size delta)
+* [x] real ISO build + boot with the GTK4 wizard — built, booted, and
+      framebuffer-verified; measured ISO delta +60,497,920 bytes
+      (+57.7 MiB)
 * [ ] keyboard/click interactivity verified by a human on real hardware

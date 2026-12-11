@@ -4,13 +4,20 @@
 set -uo pipefail   # NOT -e: we are testing failure paths deliberately
 
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/build-iso.sh"
-WORK="$(cd "$(dirname "$0")/../.." && pwd)/build/live-root"
-STAGE="$(cd "$(dirname "$0")/../.." && pwd)/iso-root"   # mirror the real script's vars
-PASS=0; FAIL=0
 
 # scratch space: mktemp -d (never write into a predictable shared path) and
 # an EXIT trap that unmounts anything we left behind and removes the dir.
 MTDIR="$(mktemp -d /tmp/lingua-mt.XXXXXX)" || { echo "mktemp failed"; exit 2; }
+
+# NEVER use the repo's build/live-root / iso-root here: the tests below
+# rm -rf "$WORK" on purpose, and an earlier version of this script wiped
+# the real live root (forcing a full debootstrap) when run on the host.
+WORK="${MTDIR}/live-root"
+STAGE="${MTDIR}/iso-root"   # mirror the real script's vars, but isolated
+CACHE="${MTDIR}/cache"
+OUT_ISO="${MTDIR}/out.iso"
+export CACHE OUT_ISO
+
 cleanup() {
     local m
     for m in $(findmnt -rn -o TARGET 2>/dev/null | grep -F "${MTDIR}/"); do
@@ -19,6 +26,7 @@ cleanup() {
     rm -rf "$MTDIR"
 }
 trap cleanup EXIT
+PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ok: $1"; }
 bad() { FAIL=$((FAIL+1)); echo "  FAIL: $1"; }
 
@@ -82,17 +90,17 @@ first=$(echo "$O" | head -1); last=$(echo "$O" | tail -1)
 echo
 echo "== T4: loud failure when a umount fails (busy mount held by a process) =="
 rm -rf "$WORK"; mkdir -p "$WORK/proc" "$WORK/lib/modules" "$WORK/x"
-mkdir -p /tmp/mt-fail
-cat > /tmp/mt-fail/umount <<'W'
+mkdir -p ${MTDIR}/bin-fail
+cat > ${MTDIR}/bin-fail/umount <<'W'
 #!/bin/bash
 echo "umount: simulated EBUSY: $*" >&2
 exit 1
 W
-chmod +x /tmp/mt-fail/umount
+chmod +x ${MTDIR}/bin-fail/umount
 ( export STAGE WORK
   source ${MTDIR}/functions.sh
   mount --bind ${MTDIR}/modules-src "$WORK/x" && push_mount "$WORK/x"
-  export PATH=/tmp/mt-fail:$PATH     # sabotage umount so it fails (simulates EBUSY)
+  export PATH=${MTDIR}/bin-fail:$PATH  # sabotage umount so it fails (simulates EBUSY)
   die "busy-mount test" ) 2>${MTDIR}/loud.log; rc=$?
 grep -q "FAILED" ${MTDIR}/loud.log && ok "loud '!!! umount ... FAILED' message present" || { bad "no loud failure message"; cat ${MTDIR}/loud.log; }
 grep -q "MOUNT CLEANUP FAILED" ${MTDIR}/loud.log && ok "summary 'MOUNT CLEANUP FAILED' present" || bad "missing cleanup-failed summary"

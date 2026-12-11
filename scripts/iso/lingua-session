@@ -2,8 +2,9 @@
 # lingua-session — live session selector, runs AT BOOT (systemd unit).
 # Part of Lingua. SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Reads lingua.session=gui|cli from /proc/cmdline (set by limine.conf):
+# Reads lingua.session=gui|gtk|cli from /proc/cmdline (set by limine.conf):
 #   gui — hand off to lingua-desktop (backend + X11 wizard on tty1)
+#   gtk — same, but lingua-desktop runs the GTK4 wizard (needs --gtk ISO)
 #   cli — run the CLI installer on this console
 # Prints LINGUA-LIVE-READY right before the session starts; boot-test.sh
 # (and any serial-console user) greps for it to know the live system is up.
@@ -13,6 +14,7 @@ SESSION="cli"
 for opt in $(cat /proc/cmdline 2>/dev/null); do
     case "$opt" in
         lingua.session=gui) SESSION="gui" ;;
+        lingua.session=gtk) SESSION="gtk" ;;
         lingua.session=cli) SESSION="cli" ;;
     esac
 done
@@ -29,8 +31,11 @@ if [ -w /dev/console ]; then
         > /dev/console 2>/dev/null || true
 fi
 
-if [ "$SESSION" = "gui" ] && [ -x /usr/bin/lingua-desktop ]; then
-    exec /usr/bin/lingua-desktop
+if [ "$SESSION" = "gui" ] || [ "$SESSION" = "gtk" ]; then
+    if [ -x /usr/bin/lingua-desktop ]; then
+        export LINGUA_SESSION="$SESSION"
+        exec /usr/bin/lingua-desktop
+    fi
 fi
 # CLI (or GUI requested but the desktop wrapper missing): the wizard
 exec /usr/bin/lingua

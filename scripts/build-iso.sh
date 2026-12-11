@@ -288,6 +288,21 @@ LIVE_PACKAGES=(
     xserver-xorg xinit x11-xserver-utils libxft2 fontconfig
     fonts-dejavu sudo opendoas passwd initramfs-tools
 )
+# --gtk: lingua-gui-gtk links libgtk-4.so.1, which the minbase live root
+# does not have. Installing the runtime package (and its deps: theme,
+# icons, mime data, pango/cairo/gdk-pixbuf...) is what makes the wizard
+# actually start; the binary alone fails with "error while loading shared
+# libraries: libgtk-4.so.1" on the live medium.
+#
+# dbus is NOT optional: dconf-service (pulled by libgtk-4-common) depends
+# on default-dbus-session-bus|dbus-session-bus, and debootstrap's resolver
+# does not pick the `dbus` provider for a virtual package — without it the
+# base-package configuration fails and the whole debootstrap aborts.
+# dbus-x11 gives startx/dbus-launch a real session bus for dconf settings.
+if [[ $BUNDLE_GTK -eq 1 ]]; then
+    LIVE_PACKAGES+=(libgtk-4-1)
+    LIVE_PACKAGES+=(dbus dbus-x11)
+fi
 LIVE_PACKAGES_CSV="$(IFS=,; echo "${LIVE_PACKAGES[*]}")"
 
 # ensure_live_packages — WORK is kept between runs, so a root built before
@@ -310,6 +325,13 @@ ensure_live_packages() {
     chroot "$WORK" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         DEBIAN_FRONTEND=noninteractive apt-get -y update \
         || die "apt-get update inside the live root failed (network needed to repair it)"
+    # A previous debootstrap may have died mid-configuration (e.g. a
+    # package postinst needing dbus): apt then refuses new installs with
+    # "unmet dependencies ... not going to be installed". Configure the
+    # pending packages and pull their missing hard deps first.
+    chroot "$WORK" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends --fix-broken install \
+        || die "cannot repair the kept live root (apt --fix-broken install failed)"
     chroot "$WORK" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "${missing[@]}" \
         || die "installing the missing live-root packages failed (network/mirror?)"
@@ -657,6 +679,16 @@ install -m644 "${LIMINE_BIN}/limine-bios.sys" "${STAGE}/boot/limine-bios.sys"
 
 # limine.conf for the live ISO itself (B6: serial + console= everywhere)
 KCONSOLE="console=tty0 console=ttyS0,115200"
+# GTK4 entry only makes sense on an ISO built with --gtk (binary + libs).
+GTK_MENU=""
+if [[ $BUNDLE_GTK -eq 1 ]]; then
+    GTK_MENU="
+/Lingua Live Installer (GUI, GTK4)
+    protocol: linux
+    path: boot():/boot/vmlinuz-${VERSION}
+    module_path: boot():/boot/initramfs-${VERSION}.img
+    cmdline: boot=live ${KCONSOLE} lingua.session=gtk"
+fi
 cat > "${STAGE}/boot/limine.conf" <<EOF
 # Lingua ${VERSION} live ISO boot config
 timeout: 5
@@ -669,6 +701,7 @@ serial_baudrate: 115200
     path: boot():/boot/vmlinuz-${VERSION}
     module_path: boot():/boot/initramfs-${VERSION}.img
     cmdline: boot=live ${KCONSOLE} lingua.session=gui
+${GTK_MENU}
 
 /Lingua Live Installer (CLI)
     protocol: linux
