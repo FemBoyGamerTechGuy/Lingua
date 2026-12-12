@@ -2,12 +2,9 @@
 # lingua-session — live session selector, runs AT BOOT (systemd unit).
 # Part of Lingua. SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Reads lingua.session=gui|gtk|cli from /proc/cmdline (set by limine.conf):
-#   gui — hand off to lingua-desktop (backend + X11 wizard on tty1)
-#   gtk — same, but lingua-desktop runs the GTK4 wizard (needs --gtk ISO)
-#   cli — run the CLI installer on this console
-# Prints LINGUA-LIVE-READY right before the session starts; boot-test.sh
-# (and any serial-console user) greps for it to know the live system is up.
+# Reads lingua.session=gui|gtk|cli from /proc/cmdline (set by limine.conf).
+# An optional first argument overrides it (used by root's .profile on a
+# serial login, which must run the CLI even when the booted session is GUI).
 set -eu
 
 SESSION="cli"
@@ -18,17 +15,26 @@ for opt in $(cat /proc/cmdline 2>/dev/null); do
         lingua.session=cli) SESSION="cli" ;;
     esac
 done
+if [ "$#" -ge 1 ]; then
+    case "$1" in
+        gui|gtk|cli) SESSION="$1" ;;
+    esac
+fi
 
-echo
-echo "LINGUA-LIVE-READY (session=${SESSION})"
-echo
 # The unit runs this on /dev/tty1, but boot-test.sh (and anyone on a
-# serial console) reads ttyS0. Also write the marker to /dev/console:
-# the kernel maps it to the LAST console= on the cmdline, which
-# limine.conf sets to ttyS0.
-if [ -w /dev/console ]; then
-    printf '\nLINGUA-LIVE-READY (session=%s)\n\n' "$SESSION" \
-        > /dev/console 2>/dev/null || true
+# serial console) reads ttyS0. /dev/console is tty0 now (so systemd's
+# status is visible in the QEMU window), so write ttyS0 explicitly
+# instead of relying on the console= order. The mkdir is an atomic
+# once-flag: the tty1 unit and the serial login both call this script,
+# and without it the READY line is printed twice on each console.
+READY_FLAG=/run/lingua-ready-printed
+if mkdir "$READY_FLAG" 2>/dev/null; then
+    for dev in /dev/ttyS0 /dev/console; do
+        if [ -w "$dev" ]; then
+            printf '\nLINGUA-LIVE-READY (session=%s)\n\n' "$SESSION" \
+                > "$dev" 2>/dev/null || true
+        fi
+    done
 fi
 
 if [ "$SESSION" = "gui" ] || [ "$SESSION" = "gtk" ]; then

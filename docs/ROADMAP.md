@@ -107,12 +107,26 @@ no releases. Per the decision rule, phase 5 therefore uses GTK4.
       still the default; both smokes green.
 * [x] Check the ISO still builds and boots with GTK4; report the size
       increase — built on the root host (GTK 4.18.6, xz squashfs) and
-      booted under QEMU/KVM with a virtio GPU: serial
-      `lingua.session=gtk` + READY, Xorg + `/usr/bin/lingua-gui-gtk`
-      running, framebuffer screendump shows the wizard. Real ISO size
-      540,686,336 bytes vs 480,188,416 non-GTK = +57.7 MiB (see
-      docs/PHASE5-GTK.md). The shipped ISO keeps the X11 entry as
-      default; the GTK4 entry is #2 and selected by `lingua.session=gtk`.
+      booted under QEMU/KVM: serial `lingua.session=gtk` + READY, Xorg +
+      `/usr/bin/lingua-gui-gtk` running, framebuffer screendump shows
+      the wizard. Final ISO size 540,796,928 bytes vs 480,188,416
+      non-GTK = +57.8 MiB; the GTK payload at the same kernel revision
+      is +57.7 MiB (see docs/PHASE5-GTK.md). The shipped ISO keeps the
+      X11 entry as default; the GTK4 entry is #2 and selected by
+      `lingua.session=gtk`.
+* [x] Local-display + pointer defects fixed (2026-12-11) — the QEMU
+      window stayed on Limine's last frame because the kernel had no
+      fbcon (`CONFIG_FB`/`FRAMEBUFFER_CONSOLE`/`DRM_FBDEV_EMULATION`
+      off). Enabled fbcon + bochs/EFI/VESA/simplefb DRM, made tty0 the
+      last `console=` (systemd status in the window) and ttyS0 the
+      explicit READY target. The CLI was invisible because the session
+      unit's stdout was the journal; it is now the tty. `getty@tty1`
+      fought the GUI unit for the VT and could SIGHUP `startx`; the
+      unit now owns tty1 (`Conflicts=`). `run-qemu.sh` uses
+      `-usb -device usb-tablet` + `show-cursor=on` (QEMU 10 needs `-usb`
+      on the default pc machine). Boot-verified: systemd [ OK ] and the
+      CLI wizard are visible in the window, X11/GTK4/CLI all render,
+      and a host-window capture shows the pointer following the mouse.
 
 Later (unscheduled):
 
@@ -157,7 +171,9 @@ Later (unscheduled):
       fixes (OVERLAYFS was not a real symbol → OVERLAY_FS; squashfs
       zlib/xz decompressors; ATA/AHCI; loop dev) + kernel-config-check.sh
       FAILS the build if any required symbol did not stick; limine.conf
-      serial:yes + console=tty0,ttyS0 on every entry + verbose entries;
+      serial:yes + console=ttyS0,tty0 on every entry (tty0 last so
+      systemd status shows in the QEMU window; READY goes to ttyS0
+      explicitly) + verbose entries;
       xorriso -J dropped; mksquashfs -no-xattrs -comp xz; --firmware
       flag (non-free-firmware + the firmware-* packages); outputs
       chowned to $SUDO_USER/$DOAS_USER at the end and on failure;
@@ -180,7 +196,7 @@ Later (unscheduled):
       are not packages); kept live roots are package-checked and healed
       with apt (no forced re-debootstrap); the built initramfs is
       hard-checked for `/scripts/live` + the live-boot payload before
-      packing. `tests/iso-packages/run.sh` (43 checks) locks this in;
+      packing. `tests/iso-packages/run.sh` (58 checks) locks this in;
       suites green: 404/0/2 unit, 15/15 mount-safety, 38/38 preflight.
       The next real build+boot run (below) booted successfully.
 * [x] Third real boot run (2026-12-10) — the rebuilt ISO finally reached

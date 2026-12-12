@@ -164,6 +164,19 @@ for opt in ATH9K ATH10K ATH10K_PCI ATH11K ATH12K IWLWIFI IWLMVM RT2X00 RT2800USB
     setopt m "$opt"
 done
 
+# --- framebuffer console: boot/systemd/CLI text must be visible on the
+# local display (tty0), not only on the serial console. QEMU's default
+# stdvga needs bochs-drm; UEFI GOP / legacy VBE need the system-framebuffer
+# DRM drivers. Without FB + DRM_FBDEV_EMULATION the window stays frozen on
+# the firmware's last frame while everything prints to ttyS0.
+for opt in FB FRAMEBUFFER_CONSOLE VT_HW_CONSOLE_BINDING SYSFB; do
+    setopt y "$opt"
+done
+setopt y DRM_FBDEV_EMULATION
+for opt in DRM_EFIDRM DRM_VESADRM DRM_SIMPLEDRM DRM_BOCHS; do
+    setopt y "$opt"
+done
+
 # --- NVIDIA hardware support in the live env
 setopt y DRM
 setopt m DRM_NOUVEAU

@@ -116,8 +116,29 @@ else
 fi
 SESSION="$(cd "$(dirname "$0")/../.." && pwd)/scripts/iso/lingua-session"
 grep -q '/dev/console' "$SESSION" \
-    && ok "READY marker is also written to /dev/console (serial)" \
+    && ok "READY marker is also written to /dev/console" \
     || bad "READY marker only reaches tty1 — boot-test.sh reads serial"
+grep -Fq 'console=ttyS0,115200 console=tty0' "$SCRIPT" \
+    && ok "tty0 is the last console= (systemd status in the QEMU window)" \
+    || bad "tty0 not last: systemd [ OK ] lines stay on the serial console"
+grep -Fq '/dev/ttyS0' "$SESSION" \
+    && ok "READY marker is written to ttyS0 explicitly" \
+    || bad "READY marker relies on /dev/console order — serial boot-test breaks"
+grep -Fq 'lingua-session cli' "$SCRIPT" \
+    && ok "serial autologin forces CLI (no second X server on ttyS0)" \
+    || bad "serial autologin still starts a GUI session on ttyS0"
+grep -Fq 'gui|gtk|cli) SESSION="$1"' "$SESSION" \
+    && ok "session selector accepts an explicit CLI override" \
+    || bad "session selector ignores the serial CLI override"
+grep -Fq 'Conflicts=getty@tty1.service' "$SCRIPT" \
+    && ok "session unit owns tty1 (getty cannot SIGHUP startx)" \
+    || bad "getty@tty1 races the GUI unit and randomly kills it with SIGHUP"
+grep -Fq 'StandardOutput=tty' "$SCRIPT" \
+    && ok "CLI installer stdout is tty1 (visible in the QEMU window)" \
+    || bad "unit stdout is the journal: the CLI wizard is invisible on tty1"
+grep -Fq 'READY_FLAG=/run/lingua-ready-printed' "$SESSION" \
+    && ok "READY marker is printed once (unit + serial login dedupe)" \
+    || bad "tty1 and serial both print READY twice"
 
 echo
 echo "== T7: the GTK4 wizard is wired into the live session =="
@@ -149,6 +170,31 @@ grep -Fq 'LINGUA_GUI_BIN:-/usr/bin/lingua-gui' "$DSESSION" \
 grep -Fq 'lingua.session=gtk' "$SCRIPT" \
     && ok "ISO boot menu has a GTK4 entry" \
     || bad "no GTK4 boot entry"
+
+echo
+echo "== T8: local display console + QEMU pointer =="
+# The QEMU window must show boot/systemd/CLI text (fbcon), not stay on
+# Limine's last frame while everything prints to the serial console.
+KERNEL="$(cd "$(dirname "$0")/../.." && pwd)/scripts/build-kernel.sh"
+for sym in FB FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION DRM_BOCHS; do
+    grep -q "$sym" "$KERNEL" \
+        && ok "build-kernel.sh enables CONFIG_${sym}" \
+        || bad "CONFIG_${sym} is not requested — no fbcon on the window"
+done
+CHECKER="$(cd "$(dirname "$0")/../.." && pwd)/scripts/kernel-config-check.sh"
+grep -q 'FRAMEBUFFER_CONSOLE' "$CHECKER" \
+    && ok "kernel-config-check enforces the framebuffer console" \
+    || bad "a config without fbcon would pass the checker"
+QEMU="$(cd "$(dirname "$0")/../.." && pwd)/scripts/run-qemu.sh"
+grep -Fq 'show-cursor=on' "$QEMU" \
+    && ok "run-qemu.sh shows the cursor in the graphical window" \
+    || bad "cursor not forced on: QEMU can hide the pointer over the guest"
+grep -Fq 'usb-tablet' "$QEMU" \
+    && ok "run-qemu.sh uses an absolute USB tablet (visible pointer)" \
+    || bad "no usb-tablet: relative PS/2 pointer needs a grab"
+grep -Fq -- '-usb -device usb-tablet' "$QEMU" \
+    && ok "run-qemu.sh enables the USB bus for the tablet (QEMU 10 default off)" \
+    || bad "usb-tablet without -usb fails: no usb-bus on QEMU's default pc"
 
 echo
 echo "==============================="

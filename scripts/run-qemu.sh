@@ -25,7 +25,7 @@ CORES="4"
 SNAPSHOT=""
 SERIAL=""
 KVM=""
-QDISPLAY="-display gtk"
+QDISPLAY="-display gtk,show-cursor=on"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -61,6 +61,15 @@ fi
 
 QEMU="qemu-system-x86_64"
 EXTRA=""
+POINTER=()
+if [[ "$ARCH" == "x86_64" ]]; then
+    # absolute pointer: the guest cursor follows the host cursor and QEMU
+    # never grabs/hides it, which also keeps the pointer visible in the
+    # GTK/SDL window. The default PS/2 mouse needs a grab and can end up
+    # invisible in some display backends. QEMU 10's pc machine has USB off
+    # by default, so enable the controller explicitly.
+    POINTER=(-usb -device usb-tablet)
+fi
 if [[ "$ARCH" == "aarch64" ]]; then
     QEMU="qemu-system-aarch64"
     MACHINE="-machine virt -cpu cortex-a72"
@@ -95,6 +104,7 @@ exec "$QEMU" \
     "${DISK_ARGS[@]}" \
     "${BIOS_ARGS[@]}" \
     "${NET[@]}" \
+    "${POINTER[@]}" \
     $SNAPSHOT \
     -serial mon:stdio \
     $QDISPLAY \

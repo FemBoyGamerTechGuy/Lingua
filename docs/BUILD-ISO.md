@@ -75,6 +75,11 @@ tuned config:
 * WiFi chipsets (iwlwifi, ath9k/10k/11k, rtl, mt7921, ralink, broadcom)
   as modules for the live environment
 * DRM + Nouveau for the live session; virtio-gpu/QXL for the VM display
+* framebuffer console (fbcon) + Bochs/EFI/VESA/simplefb DRM, so boot
+  messages, systemd's `[ OK ]` status and the CLI wizard are visible on
+  the local display (tty0) — not only on the serial console. QEMU's
+  default stdvga needs `DRM_BOCHS`; firmware GOP/VBE needs the
+  system-framebuffer drivers
 * EFI stub support for EFISTUB installs
 
 After `make olddefconfig` the script runs
@@ -164,10 +169,22 @@ commands.
   wizard on tty1, or the GTK4 wizard when `gtk` is selected and the ISO
   was built with `--gtk`) or the CLI wizard; it prints
   **`LINGUA-LIVE-READY`** right before the session starts —
-  `scripts/boot-test.sh` greps for that line
-* autologin (root) on tty1 and on the serial console via getty
-  override drop-ins, with `console=tty0 console=ttyS0,115200` on every
-  limine entry so output shows in the QEMU window AND on serial
+  `scripts/boot-test.sh` greps for that line. The unit **owns tty1**
+  (`Conflicts=getty@tty1.service`): without that, getty restarts and
+  its tty reset SIGHUPs `startx` right after boot, so the GUI randomly
+  never appeared. `StandardOutput=tty` is required too — with
+  `inherit`, the CLI wizard writes its prompts to the journal and the
+  QEMU window shows a blank tty1.
+* autologin (root) on the serial console via a getty override drop-in
+  (tty1 belongs to the session unit; its getty autologin drop-in remains
+  but is preempted by `Conflicts=getty@tty1.service`). Every limine entry
+  uses `console=ttyS0,115200 console=tty0`: serial comes first so printk
+  reaches ttyS0, tty0 is last so `/dev/console` (and systemd's
+  `[ OK ]` status) lands in the QEMU window. The READY marker is
+  written to `/dev/ttyS0` explicitly, so `boot-test.sh` keeps working
+  headless (`-vga none`); a `/run` once-flag prevents the unit and the
+  serial login from printing it twice. A serial login always starts the
+  CLI, never a second GUI session fighting over display :0/vt1.
 
 **Limine is built from source** (the v12.x release tarball is
 SOURCE-ONLY — the prebuilt binary branches stop at v9): `configure
@@ -261,6 +278,15 @@ Output: `lingua-7.3.8-<arch>.iso` (hybrid: BIOS *and* UEFI boot from the same fi
 
 See [TESTING.md](TESTING.md) for the full test matrix.
 
+`run-qemu.sh` adds `-usb -device usb-tablet` and
+`-display gtk,show-cursor=on`. The absolute tablet means the guest
+pointer follows the host pointer without a QEMU mouse grab (which can
+hide the cursor in the GTK/SDL window); QEMU 10's default `pc` machine
+has USB disabled, so `-usb` is required for the tablet. QEMU's HMP
+`screendump` does not include the cursor layer — verify the pointer in
+the real window, or capture the host screen with
+`ffmpeg -f x11grab -draw_mouse 1`.
+
 ## Notes
 
 * Everything downloads from the network at ISO build time **and** at install
@@ -268,7 +294,7 @@ See [TESTING.md](TESTING.md) for the full test matrix.
   always current.
 * Limine release URL and xbps-static/nix tarball URLs are pinned in the
   script; bump them when upstream moves (all verified 2026-12-10).
-* The ISO boots to an autologin root shell; `lingua.session=gui`
-  (the first limine entry) starts the backend + X11 wizard, the CLI
-  entries run the CLI wizard. The boot medium is never offered as an
-  install target (`/run/lingua-live-device`).
+* The ISO boots to an autologin root shell on the serial console;
+  `lingua.session=gui` (the first limine entry) starts the backend + X11
+  wizard, the CLI entries run the CLI wizard. The boot medium is never
+  offered as an install target (`/run/lingua-live-device`).

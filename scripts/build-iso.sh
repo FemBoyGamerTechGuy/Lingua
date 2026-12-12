@@ -510,16 +510,21 @@ ln -sfn ../linguad.service \
 cat > "${WORK}/etc/systemd/system/lingua-session.service" <<'EOF'
 [Unit]
 Description=Lingua live session (GUI on tty1 / CLI on serial)
-After=linguad.service
+After=linguad.service getty@tty1.service
 Requires=linguad.service
+# The unit owns tty1. Without this, getty@tty1 restarts and its tty
+# reset SIGHUPs startx right after boot (the GUI randomly "never starts").
+Conflicts=getty@tty1.service
 
 [Service]
 Type=simple
 ExecStart=/usr/lib/lingua/lingua-session
 Restart=no
 StandardInput=tty
-StandardOutput=inherit
-StandardError=inherit
+# stdout/stderr MUST be the tty: with "inherit" the CLI installer writes
+# its prompts to the journal and the QEMU window shows a blank tty1.
+StandardOutput=tty
+StandardError=tty
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
@@ -550,13 +555,14 @@ EOF
 # starts it, but the serial console needs the explicit entry point)
 cat > "${WORK}/root/.profile" <<'EOF'
 # Lingua live session — started once on first interactive shell (tty1
-# gets the GUI via the lingua-session unit; serial starts the CLI)
+# gets the GUI via the lingua-session unit; a serial login always gets
+# the CLI, never a second X server fighting over display :0/vt1)
 if [ -x /usr/lib/lingua/lingua-session ] && [ "${LINGUA_SESSION_STARTED:-}" != "1" ]; then
     LINGUA_SESSION_STARTED=1 export LINGUA_SESSION_STARTED
     if [ "$(tty)" = "/dev/tty1" ]; then
         :   # tty1 is owned by the lingua-session unit (GUI)
     else
-        /usr/lib/lingua/lingua-session
+        /usr/lib/lingua/lingua-session cli
     fi
 fi
 EOF
@@ -678,7 +684,11 @@ fi
 install -m644 "${LIMINE_BIN}/limine-bios.sys" "${STAGE}/boot/limine-bios.sys"
 
 # limine.conf for the live ISO itself (B6: serial + console= everywhere)
-KCONSOLE="console=tty0 console=ttyS0,115200"
+# serial FIRST, tty0 LAST: the kernel maps /dev/console to the last
+# console=, so systemd's [ OK ] status lands in the QEMU window (tty0)
+# while every printk still reaches ttyS0. lingua-session writes the
+# READY marker to /dev/ttyS0 explicitly, so boot-test.sh keeps working.
+KCONSOLE="console=ttyS0,115200 console=tty0"
 # GTK4 entry only makes sense on an ISO built with --gtk (binary + libs).
 GTK_MENU=""
 if [[ $BUNDLE_GTK -eq 1 ]]; then

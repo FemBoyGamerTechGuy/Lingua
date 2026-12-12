@@ -31,7 +31,8 @@ initramfs-tools clang lld llvm nasm mtools make qemu-system-x86 qemu-utils ovmf`
 ```
 
 Boots the ISO with `-display none`, captures the serial console to a file
-(limine.conf gives every entry `console=ttyS0,115200`) and waits up to
+(limine.conf gives every entry `console=ttyS0,115200 console=tty0`; the
+session writes the READY marker to `/dev/ttyS0` explicitly) and waits up to
 `--timeout` seconds (default 300) for **`LINGUA-LIVE-READY`** — printed by
 the live session unit right before the wizard starts. Exit 0 = every
 requested boot path (BIOS, and UEFI with `--uefi`) reached the live
@@ -41,6 +42,32 @@ full log saved next to the ISO (`<iso>-boot-test.log`).
 This is the FIRST thing to run after `build-iso.sh`: it catches
 kernel/initramfs/live-boot failures ("ALERT! /live does not exist" style),
 a missing squashfs, and a dead session startup in one shot.
+
+## Local display boot check (QEMU window)
+
+`boot-test.sh` is serial-only and will not catch a dead framebuffer or a
+missing pointer. Boot the same ISO in a real window and check all three
+session types:
+
+```sh
+./scripts/run-qemu.sh --iso lingua-7.3.8-x86_64.iso
+```
+
+Expected in the QEMU window:
+
+1. systemd's `[ OK ]` lines and the `LINGUA-LIVE-READY (session=gui)`
+   marker are visible during boot (not just on the serial console).
+2. The X11 wizard renders at 1024x768; the mouse pointer is visible and
+   moves without clicking or grabbing the window.
+3. Menu entry 2 (GTK4) renders the GTK wizard; entry 3 (CLI) shows the
+   text wizard on tty1 with the distro list.
+
+`/proc/fb` should list `bochs-drmdrmfb`, `/dev/fb0` and
+`/dev/dri/card0` must exist, and `Xorg` should use the `modesetting`
+driver (check `/var/log/Xorg.0.log`). QEMU's HMP `screendump` omits the
+cursor layer, so a screendump that shows the wizard but no cursor is not
+a failure; capture the host screen with `ffmpeg -f x11grab -draw_mouse 1`
+or look at the window directly.
 
 Use `--snapshot` for a throwaway run (disk untouched), omit it to really
 install. `--uefi` for the UEFI path, default is BIOS/SeaBIOS.
@@ -61,7 +88,7 @@ make check     # 404 unit tests: JSON, profile round-trip + validation rules,
 unshare --user --map-root-user --mount --pid --fork \
     bash tests/mount-safety/run.sh        # 15 checks of the real cleanup code
 bash tests/preflight-kernel/run.sh        # 38 checks of the kernel preflight
-bash tests/iso-packages/run.sh            # 43 checks of the live-root package
+bash tests/iso-packages/run.sh            # 58 checks of the live-root package
                                           # list (single --include=, real
                                           # package names, initramfs guard,
                                           # live-boot overlay paths, squashfs

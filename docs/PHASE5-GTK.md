@@ -82,23 +82,32 @@ GUI stays #1/default). `lingua.session=gtk` selects it.
 
 | image | bytes | delta |
 |-------|-------|-------|
-| last non-GTK ISO | 480,188,416 | — |
-| `--gtk` ISO | 540,686,336 | **+60,497,920 (+57.7 MiB)** |
+| last non-GTK ISO (pre-fbcon) | 480,188,416 | — |
+| final `--gtk` ISO (fbcon kernel) | 540,796,928 | **+60,608,512 (+57.8 MiB)** |
 
-The bigger real delta is the distro dependency chain, not the wizard:
-debootstrap pulls `libgtk-4-1`'s recommends (libgl1-mesa-dri,
-libllvm19, mesa-libgallium, adwaita-icon-theme, fonts-dejavu-extra)
-plus `dbus` (dconf-service cannot configure without a session-bus
-provider). A `--no-install-recommends` debootstrap or a slimmer
-recommends set is the lever if the size matters.
+The final image grew 110,592 bytes from the framebuffer-console kernel
+(bzImage +106,496); at the same kernel revision the GTK payload itself
+is still **+60,497,920 (+57.7 MiB)**. The bigger real delta is the
+distro dependency chain, not the wizard: debootstrap pulls
+`libgtk-4-1`'s recommends (libgl1-mesa-dri, libllvm19, libgallium,
+adwaita-icon-theme, fonts-dejavu-extra) plus `dbus` (dconf-service
+cannot configure without a session-bus provider). A
+`--no-install-recommends` debootstrap or a slimmer recommends set is
+the lever if the size matters.
 
-Boot verification: a throwaway copy of the ISO with `default_entry: 2`
-was booted under QEMU/KVM with a virtio GPU. Serial showed
-`lingua.session=gtk` and `LINGUA-LIVE-READY (session=gtk)`;
-`Xorg` and `/usr/bin/lingua-gui-gtk` were running in the session
-cgroup, and a framebuffer screendump showed the rendered GTK4 wizard
-(1024x768, 100% non-black, 276 sampled colours). The official ISO's
-default X11 entry still boots: BIOS READY 16s, UEFI READY 18s.
+Boot verification (final 2026-12-11 image): the official ISO was booted
+under QEMU/KVM with the default stdvga and `-usb -device usb-tablet`;
+Limine entries 1/2/3 were selected over the serial console. Entry 1
+(X11): `LINGUA-LIVE-READY (session=gui)`, Xorg using modesetting/bochs
+plus `/usr/bin/lingua-gui` on tty1, 1024x768 wizard screendump 100%
+non-black. Entry 2 (GTK4): `(session=gtk)`, Xorg plus
+`/usr/bin/lingua-gui-gtk`, GTK wizard rendered. Entry 3 (CLI):
+`(session=cli)`, `/usr/bin/lingua` on tty1, distro picker visible in
+the framebuffer (1280x800, 5.6% non-black). The host GTK window was
+captured with `ffmpeg -f x11grab -draw_mouse 1`: the pointer is visible
+and moving it changed the map hover (Russia → Turkey). QEMU's HMP
+`screendump` omits the cursor layer, so it cannot prove the pointer.
+Headless boot-test: BIOS READY 15s, UEFI/OVMF READY 17s.
 
 ## Parity checklist before the X11 GUI is removed
 

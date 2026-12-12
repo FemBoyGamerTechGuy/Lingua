@@ -30,6 +30,11 @@ REQUIRED_Y=(
     EXT4_FS VFAT_FS
     # cmdline/serial console (boot-test.sh reads the serial line)
     PROC_FS SYSFS PRINTK TTY SERIAL_8250 SERIAL_8250_CONSOLE
+    # local display: framebuffer console for boot messages + the CLI on
+    # tty1, and DRM drivers for QEMU stdvga and firmware framebuffers.
+    # Without these the QEMU window stays on Limine's last frame.
+    FB FRAMEBUFFER_CONSOLE VT_HW_CONSOLE_BINDING DRM_FBDEV_EMULATION
+    DRM_BOCHS DRM_VIRTIO_GPU DRM_EFIDRM DRM_VESADRM
 )
 
 # may be =y or =m (module is fine — initramfs/mkinitramfs loads it)
